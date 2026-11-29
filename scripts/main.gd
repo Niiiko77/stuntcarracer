@@ -1,0 +1,604 @@
+extends Node
+## Gestionnaire de jeu : menu, construction du monde, compte à rebours, course en duel,
+## collisions entre voitures, caméra et résultats.
+
+enum State { MENU, COUNTDOWN, RACE, DONE }
+
+const LAPS := 3
+const SKILLS := [0.84, 0.92, 0.985]
+const RECORDS_PATH := "user://records.cfg"
+const COCKPIT := Vector3(0, 1.12, 0.38)
+
+var hud: Hud
+var world: Node3D
+var track: Track
+var player: Car
+var rival: Car
+var ai: AIDriver
+var ai_self: AIDriver
+var camera: Camera3D
+var thump_player: AudioStreamPlayer
+
+var state := State.MENU
+var mode := "duel"
+var track_idx := 0
+var countdown := 0.0
+var last_count := -1
+var cam_mode := 0
+var cam_heading := Vector3(0, 0, -1)
+var cam_snap := true
+var muted := false
+var records := {}
+var menu_angle := 0.0
+var track_center := Vector3.ZERO
+var prev_laps := 0
+var prev_fallen := false
+var bumping := false
+
+var autotest := false
+var test_t := 0.0
+var test_next := 0.0
+var test_bump := -1.0
+var test_shots: Array[float] = []
+var test_out := ""
+var menu_shot := ""
+var menu_t := 0.0
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_setup_input()
+	_load_records()
+	hud = Hud.new()
+	add_child(hud)
+	hud.start_requested.connect(start_race)
+	hud.resume_requested.connect(func(): _set_paused(false))
+	hud.restart_requested.connect(func(): start_race(track_idx, mode))
+	hud.menu_requested.connect(go_menu)
+	hud.quit_requested.connect(func(): get_tree().quit())
+	thump_player = AudioStreamPlayer.new()
+	thump_player.stream = _make_thump()
+	add_child(thump_player)
+
+	var args := OS.get_cmdline_user_args()
+	for a in args:
+		if a.begins_with("--menushot="):
+			menu_shot = a.substr(11)
+	if "--autotest" in args:
+		autotest = true
+		var idx := 0
+		for a in args:
+			if a.begins_with("--track="):
+				idx = int(a.substr(8))
+			if a.begins_with("--shots="):
+				for v in a.substr(8).split(","):
+					test_shots.append(float(v))
+			if a.begins_with("--out="):
+				test_out = a.substr(6)
+			if a.begins_with("--cam="):
+				cam_mode = int(a.substr(6))
+			if a.begins_with("--bump="):
+				test_bump = float(a.substr(7))
+		start_race(idx, "duel")
+	else:
+		go_menu()
+
+
+# ================================================================ entrées
+
+func _setup_input() -> void:
+	# Touches physiques : W/A/S/D correspondent à Z/Q/S/D sur un clavier AZERTY.
+	var keys := {
+		"accelerate": [KEY_UP, KEY_W],
+		"brake": [KEY_DOWN, KEY_S],
+		"steer_left": [KEY_LEFT, KEY_A],
+		"steer_right": [KEY_RIGHT, KEY_D],
+		"boost": [KEY_SPACE, KEY_SHIFT],
+		"camera": [KEY_C],
+		"reset_car": [KEY_R],
+		"pause": [KEY_ESCAPE, KEY_P],
+		"mute": [KEY_M],
+	}
+	var pads := {
+		"accelerate": [JOY_BUTTON_A],
+		"brake": [JOY_BUTTON_B],
+		"boost": [JOY_BUTTON_X],
+		"camera": [JOY_BUTTON_Y],
+		"reset_car": [JOY_BUTTON_BACK],
+		"pause": [JOY_BUTTON_START],
+	}
+	var axes := {
+		"accelerate": [JOY_AXIS_TRIGGER_RIGHT, 1.0],
+		"brake": [JOY_AXIS_TRIGGER_LEFT, 1.0],
+		"steer_left": [JOY_AXIS_LEFT_X, -1.0],
+		"steer_right": [JOY_AXIS_LEFT_X, 1.0],
+	}
+	for action in keys:
+		if not InputMap.has_action(action):
+			InputMap.add_action(action, 0.15)
+		for k in keys[action]:
+			var ev := InputEventKey.new()
+			ev.physical_keycode = k
+			InputMap.action_add_event(action, ev)
+		for b in pads.get(action, []):
+			var jb := InputEventJoypadButton.new()
+			jb.button_index = b
+			InputMap.action_add_event(action, jb)
+		if axes.has(action):
+			var jm := InputEventJoypadMotion.new()
+			jm.axis = axes[action][0]
+			jm.axis_value = axes[action][1]
+			InputMap.action_add_event(action, jm)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if state == State.MENU:
+		return
+	if event.is_action_pressed("pause") and state != State.DONE:
+		_set_paused(not get_tree().paused)
+		get_viewport().set_input_as_handled()
+		return
+	if get_tree().paused:
+		return
+	if event.is_action_pressed("camera"):
+		cam_mode = (cam_mode + 1) % 2
+		cam_snap = true
+	elif event.is_action_pressed("reset_car") and state == State.RACE and player and not player.fallen and not player.wrecked:
+		player.place_at(player.hint, 0.0)
+		cam_snap = true
+	elif event.is_action_pressed("mute"):
+		muted = not muted
+		for c in _cars():
+			c.muted = muted
+
+
+func _set_paused(on: bool) -> void:
+	get_tree().paused = on
+	hud.show_pause(on)
+
+
+# ================================================================ monde
+
+func _build_world(idx: int) -> void:
+	if world:
+		world.queue_free()
+	world = Node3D.new()
+	world.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(world)
+	player = null
+	rival = null
+	var d: Dictionary = TrackDefs.all()[idx]
+	var e: Dictionary = d.env
+
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var psm := ProceduralSkyMaterial.new()
+	psm.sky_top_color = e.sky_top
+	psm.sky_horizon_color = e.sky_hor
+	psm.ground_horizon_color = e.sky_hor
+	psm.ground_bottom_color = e.ground_b
+	sky.sky_material = psm
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.45
+	env.ambient_light_sky_contribution = 0.7
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.fog_enabled = true
+	env.fog_light_color = e.fog
+	env.fog_density = 0.0006
+	env.fog_aerial_perspective = 0.3
+	env.fog_sky_affect = 0.0
+	var we := WorldEnvironment.new()
+	we.environment = env
+	world.add_child(we)
+
+	var sun := DirectionalLight3D.new()
+	sun.light_color = e.sun
+	sun.light_energy = 1.0
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 140.0
+	var sd: Vector3 = (e.sun_dir as Vector3).normalized()
+	sun.transform = Transform3D(Basis.looking_at(-sd, Vector3.UP), Vector3.ZERO)
+	world.add_child(sun)
+
+	track = Track.new()
+	if test_bump > 0.0:
+		track.BUMP_SPEED = test_bump
+	world.add_child(track)
+	track.build(d)
+	var cx := 0.0
+	var cz := 0.0
+	var radius := 0.0
+	for i in track.N:
+		cx += track.px[i]
+		cz += track.pz[i]
+	cx /= track.N
+	cz /= track.N
+	for i in track.N:
+		radius = maxf(radius, Vector2(track.px[i] - cx, track.pz[i] - cz).length())
+	track_center = Vector3(cx, 0, cz)
+
+	# sol en damier
+	var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+	img.fill(e.ground_a)
+	img.fill_rect(Rect2i(0, 0, 32, 32), e.ground_b)
+	img.fill_rect(Rect2i(32, 32, 32, 32), e.ground_b)
+	img.generate_mipmaps()
+	var gm := StandardMaterial3D.new()
+	gm.albedo_texture = ImageTexture.create_from_image(img)
+	gm.uv1_scale = Vector3(200, 200, 1)
+	gm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS_ANISOTROPIC
+	gm.roughness = 1.0
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(4000, 4000)
+	var ground := MeshInstance3D.new()
+	ground.mesh = pm
+	ground.material_override = gm
+	ground.position = track_center
+	world.add_child(ground)
+
+	# montagnes à l'horizon
+	var rock := StandardMaterial3D.new()
+	rock.albedo_color = e.rock
+	rock.roughness = 1.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7 + idx
+	for k in 44:
+		var a := rng.randf() * TAU
+		var dist := radius + 600.0 + rng.randf() * 700.0
+		var r := 80.0 + rng.randf() * 160.0
+		var h := 60.0 + rng.randf() * 200.0
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.0
+		cm.bottom_radius = r
+		cm.height = h
+		cm.radial_segments = 5 + k % 3
+		cm.rings = 1
+		var mi := MeshInstance3D.new()
+		mi.mesh = cm
+		mi.material_override = rock
+		mi.position = track_center + Vector3(cos(a) * dist, h * 0.5 - 2.0, sin(a) * dist)
+		mi.rotation.y = rng.randf() * 3.0
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		world.add_child(mi)
+
+	camera = Camera3D.new()
+	camera.near = 0.05
+	camera.far = 4000.0
+	world.add_child(camera)
+	camera.current = true
+
+
+func _make_car(color: Color, is_player: bool, name_: String) -> Car:
+	var c := Car.new()
+	world.add_child(c)
+	c.setup(track, color, is_player, name_)
+	c.muted = muted or autotest
+	if is_player:
+		c.hit.connect(_on_player_hit)
+	if autotest:
+		c.hit.connect(func(x: float): print("  choc %s %.1f à %.3f du tour, %d km/h, roues au sol %d" % [c.display_name, x, float(c.hint) / track.N, int(c.vF * 3.6), c.grounded]))
+	return c
+
+
+func _cars() -> Array[Car]:
+	var out: Array[Car] = []
+	if player:
+		out.append(player)
+	if rival:
+		out.append(rival)
+	return out
+
+
+func start_race(idx: int, mode_: String) -> void:
+	get_tree().paused = false
+	track_idx = idx
+	mode = mode_
+	_build_world(idx)
+	var grid := track.N - 12
+	var lane := track.half * 0.45
+	player = _make_car(Color("2f7de1"), true, "Vous")
+	if mode == "duel":
+		rival = _make_car(Color("d8432f"), false, "Adversaire")
+		player.place_at(grid, -lane, false)
+		rival.place_at(grid, lane, false)
+		ai = AIDriver.new()
+		ai.skill = SKILLS[hud.difficulty]
+	else:
+		ai = null
+		player.place_at(grid, 0.0, false)
+	for c in _cars():
+		c.progress = -12
+	if autotest:
+		ai_self = AIDriver.new()
+		ai_self.skill = 0.92
+	state = State.COUNTDOWN
+	countdown = 0.0 if autotest else 3.999
+	last_count = -1
+	prev_laps = 0
+	prev_fallen = false
+	cam_snap = true
+	hud.show_menu(false)
+	hud.show_results(false)
+	hud.show_pause(false)
+	hud.show_race_hud(true, mode == "duel")
+	hud.message("", "", 0.0)
+
+
+func go_menu() -> void:
+	get_tree().paused = false
+	state = State.MENU
+	_build_world(track_idx)
+	hud.show_race_hud(false)
+	hud.show_pause(false)
+	hud.show_results(false)
+	hud.set_tracks(TrackDefs.all(), records)
+	hud.show_menu(true)
+
+
+# ================================================================ simulation
+
+func _physics_process(dt: float) -> void:
+	if get_tree().paused or state == State.MENU or player == null:
+		return
+	var racing := state == State.RACE
+	for c in _cars():
+		c.controllable = racing and not c.finished
+	if player.controllable:
+		if autotest:
+			ai_self.update(player, rival, dt)
+		else:
+			player.in_throttle = Input.get_action_strength("accelerate")
+			player.in_brake = Input.get_action_strength("brake")
+			player.in_steer = Input.get_axis("steer_left", "steer_right")
+			player.in_boost = Input.is_action_pressed("boost")
+	if rival:
+		if rival.controllable:
+			ai.update(rival, player, dt)
+		_car_collision(player, rival)
+	for c in _cars():
+		c.step(dt)
+		c.logic(dt, racing)
+	if racing:
+		_race_events()
+
+
+func _race_events() -> void:
+	# messages pour le joueur
+	if player.laps_done != prev_laps:
+		prev_laps = player.laps_done
+		if mode == "duel" and player.laps_done < LAPS:
+			var big := "DERNIER TOUR" if player.laps_done == LAPS - 1 else "TOUR %d / %d" % [player.laps_done + 1, LAPS]
+			hud.message(big, Hud.fmt(player.last_lap) + "  ·  turbo +40", 2.2)
+		elif mode == "free":
+			var rec := player.best_lap == player.last_lap
+			hud.message("RECORD DU TOUR" if rec else "TOUR %d" % player.laps_done, Hud.fmt(player.last_lap) + "  ·  turbo +40", 2.2)
+			_save_record(player.last_lap)
+	if autotest:
+		for c in _cars():
+			if c.fallen and c.fall_t == 0.0:
+				print("  chute %s à %.3f du tour, %d km/h" % [c.display_name, float(c.hint) / track.N, int(c.vF * 3.6)])
+	if player.fallen and not prev_fallen:
+		hud.message("SORTIE DE PISTE", "La grue vous remet en piste…", 1.8)
+	prev_fallen = player.fallen
+
+	if mode == "duel":
+		for c in _cars():
+			if not c.finished and c.laps_done >= LAPS:
+				c.finished = true
+		if player.finished or player.wrecked:
+			_end_race()
+	elif player.wrecked:
+		_end_race()
+
+
+func _end_race() -> void:
+	state = State.DONE
+	if player.best_lap > 0.0:
+		_save_record(player.best_lap)
+	var title: String
+	var body: String
+	var win := false
+	if player.wrecked:
+		title = "ÉPAVE"
+		body = "Votre châssis a cédé. Moins de gros atterrissages la prochaine fois !"
+	elif mode == "duel":
+		win = rival.wrecked or not rival.finished
+		title = "VICTOIRE" if win else "DÉFAITE"
+		body = "Votre temps : %s   ·   meilleur tour %s" % [Hud.fmt(player.race_time), Hud.fmt(player.best_lap)]
+		if rival.finished:
+			body += "\nAdversaire : %s" % Hud.fmt(rival.race_time)
+		elif rival.wrecked:
+			body += "\nL'adversaire a fini en épave."
+		else:
+			var m := (player.total_progress() - rival.total_progress()) * track.ds
+			body += "\nAdversaire à %d m de l'arrivée." % int(m)
+	body += "\nChâssis : %d %% de dégâts" % int(player.damage)
+	if autotest:
+		print("RESULTAT ", title, " | ", body.replace("\n", " | "))
+		get_tree().quit()
+		return
+	hud.show_results(true, title, body, win)
+
+
+func _car_collision(a: Car, b: Car) -> void:
+	if a.fallen or b.fallen:
+		bumping = false
+		return
+	var sa := a.capsule()
+	var sb := b.capsule()
+	var cp := _closest_seg_seg(sa[0], sa[1], sb[0], sb[1])
+	var d: Vector3 = cp[0] - cp[1]
+	var dist := d.length()
+	var min_d := Car.COLL_R * 2.0
+	if dist >= min_d or dist < 1e-4:
+		bumping = false
+		return
+	var n := d / dist
+	var pen := min_d - dist
+	var pa: Vector3 = cp[0] - n * Car.COLL_R
+	var pb: Vector3 = cp[1] + n * Car.COLL_R
+	var va := a.vel + a.w.cross(pa - a.pos)
+	var vb := b.vel + b.w.cross(pb - b.pos)
+	var vrel := (va - vb).dot(n)
+	var f := maxf(0.0, 120000.0 * pen - 9000.0 * vrel)
+	a.add_force(n * f, pa)
+	b.add_force(-n * f, pb)
+	if not bumping and vrel < -6.0:
+		a._report((-vrel - 6.0) * 2.0)
+		b._report((-vrel - 6.0) * 2.0)
+	bumping = true
+
+
+static func _closest_seg_seg(p1: Vector3, q1: Vector3, p2: Vector3, q2: Vector3) -> Array:
+	var d1 := q1 - p1
+	var d2 := q2 - p2
+	var r := p1 - p2
+	var a := d1.dot(d1)
+	var e := d2.dot(d2)
+	var f := d2.dot(r)
+	var c := d1.dot(r)
+	var b := d1.dot(d2)
+	var denom := a * e - b * b
+	var s := 0.0
+	if denom > 1e-6:
+		s = clampf((b * f - c * e) / denom, 0.0, 1.0)
+	var t := (b * s + f) / e
+	if t < 0.0:
+		t = 0.0
+		s = clampf(-c / a, 0.0, 1.0)
+	elif t > 1.0:
+		t = 1.0
+		s = clampf((b - c) / a, 0.0, 1.0)
+	return [p1 + d1 * s, p2 + d2 * t]
+
+
+# ================================================================ image par image
+
+func _process(dt: float) -> void:
+	if state == State.MENU:
+		_menu_camera(dt)
+		if menu_shot != "":
+			menu_t += dt
+			if menu_t > 0.15:
+				get_viewport().get_texture().get_image().save_png(menu_shot)
+				get_tree().quit()
+		return
+	if player == null:
+		return
+	if state == State.COUNTDOWN and not get_tree().paused:
+		countdown -= dt
+		var n := int(ceil(countdown))
+		if n != last_count and n > 0:
+			last_count = n
+			hud.message(str(n), track.def.name, 1.0)
+		if countdown <= 0.0:
+			state = State.RACE
+			hud.message("PARTEZ !", "", 1.0)
+	for c in _cars():
+		c.update_visual(dt)
+	_update_camera(dt)
+	hud.update_race(player, LAPS if mode == "duel" else 0, rival, dt)
+	if autotest:
+		_autotest_log(dt)
+
+
+func _update_camera(dt: float) -> void:
+	var c := player
+	var fw := c.q * Vector3(0, 0, -1)
+	if cam_mode == 0:
+		camera.fov = 66.0 + minf(14.0, absf(c.vF) * 0.16)
+		camera.global_transform = Transform3D(Basis(c.q), c.pos + c.q * COCKPIT)
+	else:
+		camera.fov = 68.0
+		var hf := Vector3(fw.x, 0, fw.z)
+		if hf.length_squared() > 0.05 and not c.fallen:
+			cam_heading = cam_heading.lerp(hf.normalized(), 1.0 if cam_snap else 1.0 - exp(-dt * 4.0)).normalized()
+		var desired := c.pos - cam_heading * 8.5 + Vector3(0, 3.2, 0)
+		if cam_snap:
+			camera.global_position = desired
+		else:
+			camera.global_position = camera.global_position.lerp(desired, 1.0 - exp(-dt * 7.0))
+		camera.look_at(c.pos + cam_heading * 5.0 + Vector3(0, 0.8, 0), Vector3.UP)
+	cam_snap = false
+
+
+func _menu_camera(dt: float) -> void:
+	if camera == null or track == null:
+		return
+	menu_angle += dt * 0.08
+	var r := 260.0
+	camera.fov = 60.0
+	camera.global_position = track_center + Vector3(cos(menu_angle) * r, 90.0, sin(menu_angle) * r)
+	camera.look_at(track_center + Vector3(0, 8, 0), Vector3.UP)
+
+
+func _on_player_hit(amount: float) -> void:
+	if muted:
+		return
+	thump_player.volume_db = linear_to_db(0.3 + 0.7 * minf(1.0, amount / 12.0))
+	thump_player.play()
+
+
+func _make_thump() -> AudioStreamWAV:
+	var rate := 22050
+	var n := int(rate * 0.25)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var lpv := 0.0
+	for i in n:
+		var s := randf_range(-1.0, 1.0) * pow(1.0 - float(i) / n, 2.0)
+		lpv += (s - lpv) * 0.07
+		data.encode_s16(i * 2, int(clampf(lpv * 5.0, -1.0, 1.0) * 30000.0))
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.stereo = false
+	wav.data = data
+	return wav
+
+
+# ================================================================ records
+
+func _load_records() -> void:
+	var cf := ConfigFile.new()
+	if cf.load(RECORDS_PATH) == OK:
+		for k in (cf.get_section_keys("best_lap") if cf.has_section("best_lap") else PackedStringArray()):
+			records[k] = cf.get_value("best_lap", k)
+
+
+func _save_record(t: float) -> void:
+	if t <= 0.0 or autotest:
+		return
+	var name_: String = track.def.name
+	if records.has(name_) and float(records[name_]) <= t:
+		return
+	records[name_] = t
+	var cf := ConfigFile.new()
+	for k in records:
+		cf.set_value("best_lap", k, records[k])
+	cf.save(RECORDS_PATH)
+
+
+# ================================================================ test automatique
+
+func _autotest_log(dt: float) -> void:
+	test_t += dt
+	if test_t >= test_next:
+		test_next += 10.0
+		var line := "t=%3ds" % int(test_t)
+		for c in _cars():
+			line += " | %s tours=%d prog=%d v=%dkm/h dmg=%d%s%s" % [c.display_name, c.laps_done, c.progress, int(c.vF * 3.6), int(c.damage),
+				" CHUTE" if c.fallen else "", " FINI" if c.finished else ""]
+		print(line)
+	if not test_shots.is_empty() and test_t >= test_shots[0]:
+		var at: float = test_shots.pop_front()
+		var img := get_viewport().get_texture().get_image()
+		img.save_png("%s/shot_%d.png" % [test_out, int(at)])
+		player.in_boost = true
+		if test_shots.is_empty():
+			get_tree().quit()
+	if test_t > 600.0:
+		print("RESULTAT délai dépassé")
+		get_tree().quit()
