@@ -1,27 +1,23 @@
 class_name Hud
 extends CanvasLayer
-## Interface : tableau de bord, chrono, position, messages, menu principal, pause et résultats.
-## Tout est construit par code ; la charte graphique viendra plus tard.
+## Interface de course (tableau de bord, chrono, position, messages) et menus généraux :
+## menu principal, course rapide, pause, résultats, présentation du circuit.
+## Écran de référence : 400×225 pixels (voir UiKit).
 
 signal start_requested(track_idx: int, mode: String)
 signal resume_requested
 signal restart_requested
 signal menu_requested
 signal quit_requested
-signal career_continue_requested
-signal career_new_requested
+signal career_requested
 signal preview_requested(track_idx: int)
 
-const AMBER := Color("ffb43a")
-const RED := Color("ff5340")
-const INK := Color("eef1f6")
-const DIM := Color("9aa3b5")
-const PANEL := Color(0.055, 0.067, 0.1, 0.8)
+const DIFF_NAMES := ["Facile", "Normal", "Difficile"]
 
+var race_root: Control
 var race_box: Control
 var lap_lbl: Label
 var time_lbl: Label
-var last_lbl: Label
 var best_lbl: Label
 var pos_box: Control
 var pos_lbl: Label
@@ -34,204 +30,54 @@ var msg_big: Label
 var msg_sub: Label
 var msg_t := 0.0
 
-var menu: Control
-var career_box: VBoxContainer
-var continue_btn: Button
-var new_btn: Button
-var new_confirm := false
-var pause_restart: Button
-var pause_menu_btn: Button
-var menu_tracks: VBoxContainer
-var menu_desc: Label
+var main_menu: Control
+var quick_menu: Control
+var quick_list: VBoxContainer
+var quick_desc: Label
+var quick_mode: Control
+var quick_mode_title: Label
+var quick_mode_first: Button
 var diff_btn: Button
 var difficulty := 1
-const DIFF_NAMES := ["Facile", "Normal", "Difficile"]
+var quick_track := 0
 var pause_menu: Control
+var pause_restart: Button
+var pause_menu_btn: Button
 var results: Control
 var results_title: Label
 var results_body: Label
 var results_first: Button
+var present: Control
+var present_name: Label
+var present_sub: Label
 
 var tracks: Array = []
 var records := {}
 
 
 func _ready() -> void:
+	layer = 2
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build_race_hud()
-	_build_menu()
+	_build_main_menu()
+	_build_quick_menu()
 	_build_pause()
 	_build_results()
+	_build_present()
+	hide_menus()
 	show_race_hud(false)
 
 
-# ---------------------------------------------------------------- briques
-
-static func _panel(parent: Control) -> PanelContainer:
-	var p := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = PANEL
-	sb.border_color = Color(1, 1, 1, 0.14)
-	sb.set_border_width_all(1)
-	sb.content_margin_left = 14
-	sb.content_margin_right = 14
-	sb.content_margin_top = 10
-	sb.content_margin_bottom = 10
-	p.add_theme_stylebox_override("panel", sb)
-	parent.add_child(p)
-	return p
-
-
-static func _label(parent: Control, text: String, size := 16, color := INK) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.add_theme_font_size_override("font_size", size)
-	l.add_theme_color_override("font_color", color)
-	parent.add_child(l)
-	return l
-
-
-static func _bar(parent: Control, color: Color) -> ProgressBar:
-	var b := ProgressBar.new()
-	b.show_percentage = false
-	b.custom_minimum_size = Vector2(240, 12)
-	b.max_value = 100
-	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(1, 1, 1, 0.08)
-	bg.border_color = Color(1, 1, 1, 0.14)
-	bg.set_border_width_all(1)
-	var fg := StyleBoxFlat.new()
-	fg.bg_color = color
-	b.add_theme_stylebox_override("background", bg)
-	b.add_theme_stylebox_override("fill", fg)
-	parent.add_child(b)
-	return b
-
-
-static func _button(parent: Control, text: String) -> Button:
-	var b := Button.new()
-	b.text = text
-	b.add_theme_font_size_override("font_size", 20)
-	b.custom_minimum_size = Vector2(320, 36)
-	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	parent.add_child(b)
-	return b
-
-
-func _overlay() -> Control:
-	var c := ColorRect.new()
-	c.color = Color(0.04, 0.05, 0.07, 0.6)
-	add_child(c)
-	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var center := CenterContainer.new()
-	c.add_child(center)
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	return c
-
-
-# ---------------------------------------------------------------- course
-
-func _build_race_hud() -> void:
-	var root := Control.new()
-	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(root)
-
-	race_box = _panel(root)
-	var v := VBoxContainer.new()
-	race_box.add_child(v)
-	_label(v, "TOUR", 12, DIM)
-	lap_lbl = _label(v, "—", 24)
-	time_lbl = _label(v, "0:00.00", 30, AMBER)
-	last_lbl = _label(v, "Dernier —", 15, DIM)
-	best_lbl = _label(v, "Meilleur —", 15, DIM)
-	race_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 16)
-
-	pos_box = _panel(root)
-	var pv := VBoxContainer.new()
-	pos_box.add_child(pv)
-	_label(pv, "POSITION", 12, DIM)
-	pos_lbl = _label(pv, "1re / 3", 30)
-	gap_lbl = _label(pv, "Devant : Gaston Lebrun, 000 m", 15, DIM)
-	pos_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 16)
-	pos_box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-
-	dash = _panel(root)
-	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 22)
-	dash.add_child(h)
-	speed_lbl = _label(h, "0", 48)
-	speed_lbl.custom_minimum_size = Vector2(90, 0)
-	speed_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_label(h, "km/h", 14, DIM).size_flags_vertical = Control.SIZE_SHRINK_END
-	var g := VBoxContainer.new()
-	h.add_child(g)
-	_label(g, "TURBO", 12, DIM)
-	boost_bar = _bar(g, AMBER)
-	_label(g, "CHÂSSIS", 12, DIM)
-	dmg_bar = _bar(g, RED)
-	dash.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 14)
-	dash.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	dash.grow_vertical = Control.GROW_DIRECTION_BEGIN
-
-	var mv := VBoxContainer.new()
-	mv.anchor_left = 0.0
-	mv.anchor_right = 1.0
-	mv.anchor_top = 0.26
-	mv.anchor_bottom = 0.26
-	mv.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(mv)
-	msg_big = _label(mv, "", 64)
-	msg_big.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	msg_big.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
-	msg_big.add_theme_constant_override("shadow_offset_y", 3)
-	msg_sub = _label(mv, "", 20)
-	msg_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	msg_sub.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
-
-
-func show_race_hud(on: bool, duel := true) -> void:
-	race_box.visible = on
-	dash.visible = on
-	pos_box.visible = on and duel
-
-
-func message(big: String, sub := "", dur := 2.0) -> void:
-	msg_big.text = big
-	msg_sub.text = sub
-	msg_t = dur
+func hide_menus() -> void:
+	for c in [main_menu, quick_menu, quick_mode, pause_menu, results, present]:
+		c.visible = false
 
 
 static func fmt(t: float) -> String:
 	if t < 0.0:
-		return "—"
+		return "-:--.--"
 	var m := int(t / 60.0)
 	return "%d:%05.2f" % [m, t - m * 60.0]
-
-
-func update_race(car: Car, laps: int, cars: Array, dt: float) -> void:
-	speed_lbl.text = str(roundi(absf(car.vF) * 3.6))
-	boost_bar.value = car.boost
-	dmg_bar.value = car.damage
-	var lap_now := mini(car.laps_done + 1, laps) if laps > 0 else car.laps_done + 1
-	lap_lbl.text = ("%d / %d" % [lap_now, laps]) if laps > 0 else str(lap_now)
-	time_lbl.text = fmt(car.lap_time)
-	last_lbl.text = "Dernier " + fmt(car.last_lap)
-	best_lbl.text = "Meilleur " + fmt(car.best_lap)
-	if cars.size() > 1:
-		var order := race_order(cars)
-		var rank := order.find(car)
-		pos_lbl.text = "%s / %d" % [ordinal(rank + 1), cars.size()]
-		if rank > 0:
-			var ahead: Car = order[rank - 1]
-			gap_lbl.text = "Devant : %s, %d m" % [ahead.display_name, int((ahead.total_progress() - car.total_progress()) * car.track.ds)]
-		elif order.size() > 1:
-			var behind: Car = order[1]
-			gap_lbl.text = "Derrière : %s, %d m" % [behind.display_name, int((car.total_progress() - behind.total_progress()) * car.track.ds)]
-	if msg_t > 0.0:
-		msg_t -= dt
-		if msg_t <= 0.0:
-			message("", "", 0.0)
 
 
 static func ordinal(n: int) -> String:
@@ -252,148 +98,297 @@ static func race_order(cars: Array) -> Array:
 	return order
 
 
-# ---------------------------------------------------------------- menus
-
-func _build_menu() -> void:
-	menu = _overlay()
-	var center: Control = menu.get_child(0)
-	var p := _panel(center)
+func _vbox(parent: Control, sep := 3) -> VBoxContainer:
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 6)
-	p.add_child(v)
-	_label(v, "HAUTE VOLTIGE", 44, AMBER)
-	_label(v, "Courses sur circuits suspendus", 18, DIM)
-	v.add_child(HSeparator.new())
-	_label(v, "CARRIÈRE", 12, DIM)
-	career_box = VBoxContainer.new()
-	career_box.add_theme_constant_override("separation", 6)
-	v.add_child(career_box)
-	continue_btn = _button(career_box, "Continuer la carrière")
-	continue_btn.custom_minimum_size = Vector2(560, 36)
-	continue_btn.pressed.connect(func(): career_continue_requested.emit())
-	continue_btn.focus_entered.connect(func(): menu_desc.text = "Reprendre là où vous vous étiez arrêté.")
-	new_btn = _button(career_box, "Nouvelle carrière")
-	new_btn.custom_minimum_size = Vector2(560, 36)
-	new_btn.pressed.connect(_on_new_career)
-	new_btn.focus_entered.connect(func(): menu_desc.text = "Commencer en division 4 avec 1 500 € et une voiture d'origine.")
-	new_btn.focus_exited.connect(func():
-		new_confirm = false
-		new_btn.text = "Nouvelle carrière")
-	v.add_child(HSeparator.new())
-	_label(v, "COURSE RAPIDE", 12, DIM)
-	menu_tracks = VBoxContainer.new()
-	menu_tracks.add_theme_constant_override("separation", 6)
-	v.add_child(menu_tracks)
-	menu_desc = _label(v, "", 15, DIM)
-	menu_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	menu_desc.custom_minimum_size = Vector2(560, 42)
-	v.add_child(HSeparator.new())
-	diff_btn = _button(v, "")
+	v.add_theme_constant_override("separation", sep)
+	parent.add_child(v)
+	return v
+
+
+func _focus_first(box: Control) -> void:
+	await get_tree().process_frame
+	for c in box.get_children():
+		if c is Button and c.visible and not c.disabled:
+			c.grab_focus()
+			return
+
+
+# ================================================================ course
+
+func _build_race_hud() -> void:
+	race_root = Control.new()
+	race_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	race_root.theme = UiKit.theme()
+	add_child(race_root)
+	race_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	race_box = UiKit.panel(race_root, Color(0.05, 0.055, 0.08, 0.75), 4)
+	var v := _vbox(race_box, 1)
+	lap_lbl = UiKit.label(v, "TOUR 1 / 3", 8, UiKit.DIM)
+	time_lbl = UiKit.label(v, "0:00.00", 16, UiKit.AMBER, true)
+	best_lbl = UiKit.label(v, "MEILLEUR -:--.--", 8, UiKit.DIM)
+	race_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 4)
+
+	pos_box = UiKit.panel(race_root, Color(0.05, 0.055, 0.08, 0.75), 4)
+	var pv := _vbox(pos_box, 1)
+	pos_lbl = UiKit.label(pv, "1re / 3", 16, UiKit.WHITE, true)
+	pos_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	gap_lbl = UiKit.label(pv, "DEVANT : PERSONNE", 8, UiKit.DIM)
+	gap_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	pos_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 4)
+	pos_box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+
+	dash = UiKit.panel(race_root, Color(0.05, 0.055, 0.08, 0.75), 4)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	dash.add_child(h)
+	speed_lbl = UiKit.label(h, "0", 16, UiKit.WHITE, true)
+	speed_lbl.custom_minimum_size = Vector2(36, 0)
+	speed_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	UiKit.label(h, "KM/H", 8, UiKit.DIM).size_flags_vertical = Control.SIZE_SHRINK_END
+	var g := GridContainer.new()
+	g.columns = 2
+	g.add_theme_constant_override("h_separation", 4)
+	g.add_theme_constant_override("v_separation", 2)
+	h.add_child(g)
+	UiKit.label(g, "TURBO", 8, UiKit.DIM)
+	boost_bar = UiKit.bar(g, UiKit.AMBER)
+	boost_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	UiKit.label(g, "CHÂSSIS", 8, UiKit.DIM)
+	dmg_bar = UiKit.bar(g, UiKit.RED)
+	dmg_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	dash.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 4)
+	dash.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	dash.grow_vertical = Control.GROW_DIRECTION_BEGIN
+
+	var mv := VBoxContainer.new()
+	mv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	race_root.add_child(mv)
+	mv.anchor_left = 0.0
+	mv.anchor_right = 1.0
+	mv.anchor_top = 0.3
+	mv.anchor_bottom = 0.3
+	msg_big = UiKit.title(mv, "", 24, UiKit.AMBER)
+	msg_big.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	msg_sub = UiKit.label(mv, "", 8, UiKit.WHITE)
+	msg_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	msg_sub.add_theme_color_override("font_outline_color", UiKit.DARK)
+	msg_sub.add_theme_constant_override("outline_size", 2)
+
+
+func show_race_hud(on: bool, multi := true) -> void:
+	race_root.visible = on
+	pos_box.visible = on and multi
+
+
+func message(big: String, sub := "", dur := 2.0) -> void:
+	msg_big.text = big
+	msg_sub.text = sub
+	msg_t = dur
+
+
+func update_race(car: Car, laps: int, cars: Array, dt: float) -> void:
+	speed_lbl.text = str(roundi(absf(car.vF) * 3.6))
+	boost_bar.value = car.boost
+	dmg_bar.value = car.damage
+	var lap_now := mini(car.laps_done + 1, laps) if laps > 0 else car.laps_done + 1
+	lap_lbl.text = ("TOUR %d / %d" % [lap_now, laps]) if laps > 0 else "TOUR %d" % lap_now
+	time_lbl.text = fmt(car.lap_time)
+	best_lbl.text = "MEILLEUR " + fmt(car.best_lap)
+	if cars.size() > 1:
+		var order := race_order(cars)
+		var rank := order.find(car)
+		pos_lbl.text = "%s / %d" % [ordinal(rank + 1), cars.size()]
+		if rank > 0:
+			var ahead: Car = order[rank - 1]
+			gap_lbl.text = "DEVANT : %s  %d M" % [ahead.display_name, int((ahead.total_progress() - car.total_progress()) * car.track.ds)]
+		elif order.size() > 1:
+			var behind: Car = order[1]
+			gap_lbl.text = "DERRIÈRE : %s  %d M" % [behind.display_name, int((car.total_progress() - behind.total_progress()) * car.track.ds)]
+	if msg_t > 0.0:
+		msg_t -= dt
+		if msg_t <= 0.0:
+			message("", "", 0.0)
+
+
+# ================================================================ menu principal
+
+func _menu_sign(ov: Control, heading: String) -> VBoxContainer:
+	var content := UiKit.sign_panel(UiKit.center_of(ov))
+	var v := _vbox(content, 3)
+	var t := UiKit.title(v, "HAUTE VOLTIGE", 24, UiKit.AMBER)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	if heading != "":
+		var hl := UiKit.label(v, heading, 8, UiKit.WHITE, true)
+		hl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var sp := Control.new()
+	sp.custom_minimum_size = Vector2(0, 2)
+	v.add_child(sp)
+	return v
+
+
+func _build_main_menu() -> void:
+	main_menu = UiKit.overlay(self, 0.25)
+	var v := _menu_sign(main_menu, "SÉLECTION")
+	var box := _vbox(v, 4)
+	box.name = "Options"
+	UiKit.option(box, 1, "Carrière").pressed.connect(func(): career_requested.emit())
+	UiKit.option(box, 2, "Course rapide").pressed.connect(show_quick)
+	UiKit.option(box, 3, "Quitter").pressed.connect(func(): quit_requested.emit())
+	var hint := UiKit.label(v, "HAUT/BAS CHOISIR  -  ENTRÉE VALIDER", 8, UiKit.DIM)
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+
+func show_main() -> void:
+	hide_menus()
+	main_menu.visible = true
+	_focus_first(main_menu.find_child("Options", true, false))
+
+
+# ================================================================ course rapide
+
+func _build_quick_menu() -> void:
+	quick_menu = UiKit.overlay(self, 0.25)
+	var v := _menu_sign(quick_menu, "COURSE RAPIDE")
+	quick_list = _vbox(v, 3)
+	quick_desc = UiKit.label(v, "", 8, UiKit.DIM)
+	quick_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	quick_desc.custom_minimum_size = Vector2(220, 20)
+
+	quick_mode = UiKit.overlay(self, 0.25)
+	var m := _menu_sign(quick_mode, "")
+	quick_mode_title = UiKit.label(m, "", 8, UiKit.WHITE, true)
+	quick_mode_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var box := _vbox(m, 4)
+	box.name = "Options"
+	quick_mode_first = UiKit.option(box, 1, "Duel contre l'ordinateur")
+	quick_mode_first.pressed.connect(func(): start_requested.emit(quick_track, "duel"))
+	UiKit.option(box, 2, "Essais libres").pressed.connect(func(): start_requested.emit(quick_track, "free"))
+	diff_btn = UiKit.option(box, 3, "")
 	diff_btn.pressed.connect(func():
 		difficulty = (difficulty + 1) % 3
 		_refresh_diff())
 	_refresh_diff()
-	var q := _button(v, "Quitter")
-	q.pressed.connect(func(): quit_requested.emit())
-	_label(v, "↑ ↓ choisir · Entrée valider · en course : C caméra, R replacer, Échap pause", 13, DIM)
+	UiKit.option(box, 4, "Retour").pressed.connect(show_quick)
 
 
 func _refresh_diff() -> void:
-	diff_btn.text = "Adversaire : " + DIFF_NAMES[difficulty]
+	diff_btn.text = "3.  Adversaire : " + DIFF_NAMES[difficulty]
 
 
 func set_tracks(list: Array, recs: Dictionary) -> void:
 	tracks = list
 	records = recs
-	for c in menu_tracks.get_children():
+	for c in quick_list.get_children():
 		c.queue_free()
 	for idx in list.size():
 		var d: Dictionary = list[idx]
 		var rec := fmt(float(records.get(d.name, -1.0)))
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 8)
-		menu_tracks.add_child(row)
-		var b := _button(row, "%s   ·   record %s" % [d.name, rec])
-		b.custom_minimum_size = Vector2(420, 36)
-		b.pressed.connect(func(): start_requested.emit(idx, "duel"))
+		var b := UiKit.option(quick_list, idx + 1, "%s   %s" % [d.name, rec], 220)
+		b.pressed.connect(func():
+			quick_track = idx
+			hide_menus()
+			quick_mode.visible = true
+			quick_mode_title.text = String(d.name).to_upper()
+			quick_mode_first.grab_focus())
 		b.focus_entered.connect(func():
-			menu_desc.text = d.desc + "\nDuel contre l'ordinateur, 3 tours."
+			quick_desc.text = d.desc
 			preview_requested.emit(idx))
-		var free := _button(row, "Essais")
-		free.custom_minimum_size = Vector2(130, 36)
-		free.tooltip_text = "Rouler seul, sans adversaire ni limite de tours"
-		free.pressed.connect(func(): start_requested.emit(idx, "free"))
-		free.focus_entered.connect(func():
-			menu_desc.text = d.desc + "\nEssais libres : seul en piste, tours illimités."
-			preview_requested.emit(idx))
+	var back := UiKit.option(quick_list, list.size() + 1, "Retour", 220)
+	back.pressed.connect(show_main)
+	back.focus_entered.connect(func(): quick_desc.text = "")
 
 
-func _on_new_career() -> void:
-	if continue_btn.visible and not new_confirm:
-		new_confirm = true
-		new_btn.text = "Confirmer : effacer la carrière en cours ?"
-		menu_desc.text = "Appuyez encore pour effacer la sauvegarde et repartir de zéro."
-		return
-	new_confirm = false
-	new_btn.text = "Nouvelle carrière"
-	career_new_requested.emit()
+func show_quick() -> void:
+	hide_menus()
+	quick_menu.visible = true
+	await get_tree().process_frame
+	var i := clampi(quick_track, 0, quick_list.get_child_count() - 1)
+	(quick_list.get_child(i) as Button).grab_focus()
 
 
-## summary : texte du bouton « Continuer », vide s'il n'y a pas de sauvegarde.
-func show_menu(on: bool, summary := "") -> void:
-	menu.visible = on
-	if on:
-		continue_btn.visible = summary != ""
-		continue_btn.text = "Continuer la carrière   ·   " + summary
-		new_confirm = false
-		new_btn.text = "Nouvelle carrière"
-		await get_tree().process_frame
-		(continue_btn if continue_btn.visible else new_btn).grab_focus()
-
+# ================================================================ pause et résultats
 
 func _build_pause() -> void:
-	pause_menu = _overlay()
-	var p := _panel(pause_menu.get_child(0))
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 10)
-	p.add_child(v)
-	_label(v, "PAUSE", 40, AMBER)
-	var r := _button(v, "Reprendre")
-	r.pressed.connect(func(): resume_requested.emit())
-	pause_restart = _button(v, "Recommencer la course")
+	pause_menu = UiKit.overlay(self, 0.5)
+	var content := UiKit.sign_panel(UiKit.center_of(pause_menu))
+	var v := _vbox(content, 4)
+	var t := UiKit.title(v, "PAUSE", 16, UiKit.AMBER)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var box := _vbox(v, 4)
+	box.name = "Options"
+	UiKit.option(box, 1, "Reprendre").pressed.connect(func(): resume_requested.emit())
+	pause_restart = UiKit.option(box, 2, "Recommencer la course")
 	pause_restart.pressed.connect(func(): restart_requested.emit())
-	pause_menu_btn = _button(v, "Retour au menu")
+	pause_menu_btn = UiKit.option(box, 3, "Menu principal")
 	pause_menu_btn.pressed.connect(func(): menu_requested.emit())
-	pause_menu.visible = false
 
 
-## career : en carrière, pas de « recommencer » ; quitter la course compte comme un abandon.
+## career : en carrière, pas de « recommencer » ; quitter compte comme un abandon.
 func show_pause(on: bool, career := false) -> void:
 	pause_menu.visible = on
 	if on:
 		pause_restart.visible = not career
-		pause_menu_btn.text = "Abandonner la course (0 point)" if career else "Retour au menu"
-		(pause_menu.get_child(0).get_child(0).get_child(0).get_child(1) as Button).grab_focus()
+		pause_menu_btn.text = ("2.  Abandonner (0 point)" if career else "3.  Menu principal")
+		_focus_first(pause_menu.find_child("Options", true, false))
 
 
 func _build_results() -> void:
-	results = _overlay()
-	var p := _panel(results.get_child(0))
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 10)
-	p.add_child(v)
-	results_title = _label(v, "", 52, AMBER)
-	results_body = _label(v, "", 18, INK)
-	results_first = _button(v, "Rejouer")
+	results = UiKit.overlay(self, 0.5)
+	var content := UiKit.sign_panel(UiKit.center_of(results))
+	var v := _vbox(content, 4)
+	results_title = UiKit.title(v, "", 24, UiKit.AMBER)
+	results_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	results_body = UiKit.label(v, "", 8)
+	var box := _vbox(v, 4)
+	results_first = UiKit.option(box, 1, "Rejouer")
 	results_first.pressed.connect(func(): restart_requested.emit())
-	_button(v, "Retour au menu").pressed.connect(func(): menu_requested.emit())
-	results.visible = false
+	UiKit.option(box, 2, "Menu principal").pressed.connect(func(): menu_requested.emit())
 
 
 func show_results(on: bool, title := "", body := "", win := true) -> void:
 	results.visible = on
 	if on:
 		results_title.text = title
-		results_title.add_theme_color_override("font_color", AMBER if win else RED)
+		results_title.add_theme_color_override("font_color", UiKit.AMBER if win else UiKit.RED)
 		results_body.text = body
 		results_first.grab_focus()
+
+
+# ================================================================ présentation du circuit
+
+func _build_present() -> void:
+	present = Control.new()
+	present.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	present.theme = UiKit.theme()
+	add_child(present)
+	present.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var band := ColorRect.new()
+	band.color = Color("1f6b6b")
+	present.add_child(band)
+	band.anchor_left = 0.0
+	band.anchor_right = 1.0
+	band.anchor_top = 1.0
+	band.anchor_bottom = 1.0
+	band.offset_top = -46
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 3)
+	band.add_child(v)
+	v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	var holder := CenterContainer.new()
+	v.add_child(holder)
+	var box := UiKit.panel(holder, UiKit.DARK, 4)
+	var sb := box.get_theme_stylebox("panel") as StyleBoxFlat
+	sb.border_color = Color("dfe2e6")
+	sb.set_border_width_all(2)
+	present_name = UiKit.label(box, "", 16, UiKit.WHITE, true)
+	present_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	present_name.custom_minimum_size = Vector2(220, 0)
+	present_sub = UiKit.label(v, "GAUCHE/DROITE : TOURNER LA VUE  -  ENTRÉE : DÉPART", 8, UiKit.AMBER)
+	present_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+
+func show_present(on: bool, name_ := "") -> void:
+	present.visible = on
+	present_name.text = name_.to_upper()

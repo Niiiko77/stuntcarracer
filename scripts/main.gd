@@ -2,7 +2,7 @@ extends Node
 ## Gestionnaire de jeu : menus, carrière, construction du monde, compte à rebours,
 ## courses à plusieurs voitures, collisions entre voitures, caméra et résultats.
 
-enum State { MENU, CAREER, COUNTDOWN, RACE, DONE }
+enum State { MENU, CAREER, PRESENT, COUNTDOWN, RACE, DONE }
 
 const LAPS := 3
 const SKILLS := [0.84, 0.92, 0.985]
@@ -35,6 +35,7 @@ var cam_snap := true
 var muted := false
 var records := {}
 var menu_angle := 0.0
+var present_angle := 0.0
 var track_center := Vector3.ZERO
 var prev_laps := 0
 var prev_fallen := false
@@ -65,13 +66,18 @@ func _ready() -> void:
 	hud.restart_requested.connect(func(): start_race(track_idx, mode))
 	hud.menu_requested.connect(_on_leave_race)
 	hud.quit_requested.connect(func(): get_tree().quit())
-	hud.career_continue_requested.connect(func(): open_career(false))
-	hud.career_new_requested.connect(func(): open_career(true))
+	hud.career_requested.connect(_on_career_menu)
 	hud.preview_requested.connect(_preview_track)
 	career_ui = CareerUI.new()
 	add_child(career_ui)
 	career_ui.race_requested.connect(func(): start_race(career.track_index(), "career"))
+	career_ui.practice_requested.connect(func(): start_race(career.track_index(), "practice"))
 	career_ui.menu_requested.connect(go_menu)
+	career_ui.new_career_requested.connect(func(n: String): open_career(true, n))
+	career_ui.continue_requested.connect(func(): open_career(false))
+	# charte pixel : thème global et filtre de palette sur la 3D
+	get_tree().root.theme = UiKit.theme()
+	add_child(UiKit.make_pixel_filter())
 	thump_player = AudioStreamPlayer.new()
 	thump_player.stream = _make_thump()
 	add_child(thump_player)
@@ -110,12 +116,25 @@ func _ready() -> void:
 		career.points = {"player": 3, "a": 1, "b": 0}
 		career.upgrades.turbo = 1
 		career.save()
+		career.player_name = "Nico"
 		career_ui.career = career
 		_show_career_hub()
-		if screen == "shop":
-			career_ui.show_shop()
-		elif screen == "menu":
-			go_menu()
+		match screen:
+			"shop":
+				career_ui.show_shop()
+			"menu":
+				go_menu()
+			"quick":
+				go_menu()
+				hud.show_quick()
+			"standings":
+				career_ui.show_standings()
+			"board":
+				career_ui.show_board()
+			"name":
+				career_ui.show_name()
+			"present":
+				start_race(career.track_index(), "career")
 		return
 	if auto_career > 0:
 		autotest = true
@@ -180,6 +199,16 @@ func _setup_input() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if state == State.MENU or state == State.CAREER:
 		return
+	if state == State.PRESENT:
+		if event.is_action_pressed("ui_accept") or event.is_action_pressed("accelerate"):
+			state = State.COUNTDOWN
+			hud.show_present(false)
+			hud.show_race_hud(true, cars.size() > 1)
+			cam_snap = true
+			get_viewport().set_input_as_handled()
+		elif event.is_action_pressed("pause"):
+			_on_leave_race()
+		return
 	if event.is_action_pressed("pause") and state != State.DONE:
 		_set_paused(not get_tree().paused)
 		get_viewport().set_input_as_handled()
@@ -205,7 +234,10 @@ func _set_paused(on: bool) -> void:
 
 ## Bouton « Retour au menu » / « Abandonner » de la pause et des résultats.
 func _on_leave_race() -> void:
-	if mode == "career" and state in [State.COUNTDOWN, State.RACE]:
+	if mode == "practice":
+		_show_career_hub()
+		return
+	if mode == "career" and state in [State.PRESENT, State.COUNTDOWN, State.RACE]:
 		get_tree().paused = false
 		hud.show_pause(false)
 		abandoned = true
@@ -355,7 +387,7 @@ func start_race(idx: int, mode_: String) -> void:
 		for id in career.participants():
 			var c: Car
 			if id == "player":
-				c = _make_car(PLAYER_COLOR, true, "Vous", id)
+				c = _make_car(PLAYER_COLOR, true, career.player_name, id)
 				c.apply_upgrades(career.upgrades)
 				c.damage = career.damage
 				player = c
@@ -380,20 +412,21 @@ func start_race(idx: int, mode_: String) -> void:
 		drivers[player] = AIDriver.from_profile({"skill": 0.9, "boost": 25.0})
 	bump_pairs.clear()
 	abandoned = false
-	state = State.COUNTDOWN
+	state = State.COUNTDOWN if autotest else State.PRESENT
 	countdown = 0.0 if autotest else 3.999
+	present_angle = 0.0
 	last_count = -1
 	prev_laps = 0
 	prev_fallen = false
 	cam_snap = true
 	test_t = 0.0
 	test_next = 0.0
-	hud.show_menu(false)
-	hud.show_results(false)
-	hud.show_pause(false)
+	hud.hide_menus()
 	career_ui.hide_all()
-	hud.show_race_hud(true, n > 1)
+	hud.show_race_hud(autotest, n > 1)
 	hud.message("", "", 0.0)
+	if not autotest:
+		hud.show_present(true, track.def.name)
 
 
 func go_menu() -> void:
@@ -405,17 +438,24 @@ func go_menu() -> void:
 	hud.show_pause(false)
 	hud.show_results(false)
 	hud.set_tracks(TrackDefs.all(), records)
-	var summary := ""
+	hud.show_main()
+
+
+## « Carrière » dans le menu principal : continuer ou nouvelle carrière.
+func _on_career_menu() -> void:
+	hud.hide_menus()
 	if Career.has_save():
 		var c := Career.load_saved()
-		summary = "Division %d, %s" % [c.division, c.round_label().to_lower()]
-	hud.show_menu(true, summary)
+		career_ui.show_entry("%s, division %d" % [c.player_name, c.division])
+	else:
+		career_ui.show_name()
 
 
-func open_career(new_game: bool) -> void:
+func open_career(new_game: bool, name_ := "") -> void:
 	if new_game:
 		Career.delete_save()
 		career = Career.new()
+		career.player_name = name_
 		career.save()
 	else:
 		career = Career.load_saved()
@@ -426,11 +466,12 @@ func open_career(new_game: bool) -> void:
 func _show_career_hub() -> void:
 	get_tree().paused = false
 	state = State.CAREER
-	hud.show_menu(false)
+	hud.hide_menus()
 	hud.show_race_hud(false)
-	track_idx = career.track_index()
-	_build_world(track_idx)
-	career_ui.show_hub()
+	if track_idx != career.track_index() or track == null or player != null:
+		track_idx = career.track_index()
+		_build_world(track_idx)
+	career_ui.show_div_menu()
 
 
 func _preview_track(idx: int) -> void:
@@ -442,7 +483,7 @@ func _preview_track(idx: int) -> void:
 # ================================================================ simulation
 
 func _physics_process(dt: float) -> void:
-	if get_tree().paused or player == null or state in [State.MENU, State.CAREER]:
+	if get_tree().paused or player == null or state in [State.MENU, State.CAREER, State.PRESENT]:
 		return
 	var racing := state == State.RACE
 	for c in cars:
@@ -461,15 +502,17 @@ func _physics_process(dt: float) -> void:
 	for c in cars:
 		c.step(dt)
 		c.logic(dt, racing)
+	if racing:
+		_race_events()
 
 
 func _race_events() -> void:
 	if player.laps_done != prev_laps:
 		prev_laps = player.laps_done
-		if mode != "free" and player.laps_done < LAPS:
+		if not (mode in ["free", "practice"]) and player.laps_done < LAPS:
 			var big := "DERNIER TOUR" if player.laps_done == LAPS - 1 else "TOUR %d / %d" % [player.laps_done + 1, LAPS]
 			hud.message(big, Hud.fmt(player.last_lap) + "  ·  turbo +40", 2.2)
-		elif mode == "free":
+		elif mode in ["free", "practice"]:
 			var rec := player.best_lap == player.last_lap
 			hud.message("RECORD DU TOUR" if rec else "TOUR %d" % player.laps_done, Hud.fmt(player.last_lap) + "  ·  turbo +40", 2.2)
 			_save_record(player.last_lap)
@@ -477,7 +520,7 @@ func _race_events() -> void:
 		hud.message("SORTIE DE PISTE", "La grue vous remet en piste…", 1.8)
 	prev_fallen = player.fallen
 
-	if mode == "free":
+	if mode in ["free", "practice"]:
 		if player.wrecked:
 			_end_race()
 		return
@@ -645,9 +688,17 @@ func _process(dt: float) -> void:
 			hud.message("PARTEZ !", "", 1.0)
 	for c in cars:
 		c.update_visual(dt)
+	if state == State.PRESENT:
+		_present_camera(dt)
+		if menu_shot != "":
+			menu_t += dt
+			if menu_t > 0.15:
+				get_viewport().get_texture().get_image().save_png(menu_shot)
+				get_tree().quit()
+		return
 	_update_camera(dt)
 	if state != State.DONE:
-		hud.update_race(player, 0 if mode == "free" else LAPS, cars, dt)
+		hud.update_race(player, 0 if mode in ["free", "practice"] else LAPS, cars, dt)
 	if autotest and state != State.DONE:
 		_autotest_log(dt)
 
@@ -676,6 +727,15 @@ func _update_camera(dt: float) -> void:
 		if not camera.global_position.is_equal_approx(look):
 			camera.look_at(look, cam_up)
 	cam_snap = false
+
+
+## Vue d'ensemble du circuit avant le départ ; gauche/droite pour tourner autour.
+func _present_camera(dt: float) -> void:
+	present_angle += (Input.get_axis("steer_left", "steer_right") * 1.2 + 0.05) * dt
+	var r := 230.0
+	camera.fov = 55.0
+	camera.global_position = track_center + Vector3(cos(present_angle) * r, 110.0, sin(present_angle) * r)
+	camera.look_at(track_center + Vector3(0, 6, 0), Vector3.UP)
 
 
 func _menu_camera(dt: float) -> void:

@@ -59,6 +59,7 @@ const UPGRADES := {
 }
 const UPGRADE_ORDER := ["engine", "turbo", "suspension", "tires", "chassis"]
 
+var player_name := "Pilote"
 var division := 4
 var season := 1
 var round_idx := 0                  # 0..3 ; 3 = finale
@@ -91,7 +92,7 @@ func rival(id: String) -> Dictionary:
 
 
 func pilot_name(id: String) -> String:
-	return "Vous" if id == "player" else String(rival(id).name)
+	return player_name if id == "player" else String(rival(id).name)
 
 
 ## Pilotes au départ de la prochaine course.
@@ -245,7 +246,7 @@ func _new_season() -> void:
 
 func to_dict() -> Dictionary:
 	return {
-		"version": SAVE_VERSION, "division": division, "season": season, "round": round_idx,
+		"version": SAVE_VERSION, "name": player_name, "division": division, "season": season, "round": round_idx,
 		"money": money, "damage": damage, "upgrades": upgrades, "points": points,
 		"last_rank": last_rank, "finalists": finalists, "titles": titles, "best_division": best_division,
 	}
@@ -265,6 +266,7 @@ static func load_saved() -> Career:
 	var d = JSON.parse_string(txt)
 	if typeof(d) != TYPE_DICTIONARY:
 		return c
+	c.player_name = String(d.get("name", "Pilote"))
 	c.division = int(d.get("division", 4))
 	c.season = int(d.get("season", 1))
 	c.round_idx = int(d.get("round", 0))

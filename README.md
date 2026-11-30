@@ -56,13 +56,27 @@ Les réglages (adversaires, prix, effets des améliorations, circuits de chaque 
 
 Pour ajouter un circuit, il suffit d'ajouter une fonction dans `scripts/track_defs.gd` et de la référencer dans `all()`. Un looping s'ajoute avec la clé `loops` (position dans le tour, rayon au sommet), sur une ligne droite plate d'au moins 150 m de part et d'autre.
 
+## Graphismes
+
+- Le jeu est rendu en **400×225 pixels**, puis agrandi sans lissage par un facteur entier (×4 par défaut, fenêtre 1600×900). En plein écran, la zone de jeu s'élargit pour remplir l'écran.
+- Un filtre ramène l'image 3D à une **palette de 39 couleurs** avec un tramage ordonné, pour un rendu « 16 bits ».
+- Police pixel : [Silkscreen](https://github.com/googlefonts/silkscreen), sous licence SIL OFL (voir `fonts/OFL.txt`).
+- La palette, le thème et les briques d'interface sont dans `scripts/ui_kit.gd`.
+
+## Menus
+
+- **Menu principal** : 1. Carrière, 2. Course rapide, 3. Quitter.
+- **Carrière** : continuer ou commencer une nouvelle carrière (avec saisie du nom), puis le **menu de division** : course suivante, essais sur ce circuit, classement de la saison, tableau des divisions, atelier.
+- Avant chaque course, **présentation du circuit** vu de haut (gauche/droite pour tourner autour, Entrée pour partir).
+
 ## Organisation du code
 
 | Fichier | Rôle |
 |---|---|
 | `scripts/main.gd` | Menus, construction du monde, déroulé des courses, collisions entre voitures, caméra |
 | `scripts/career.gd` | Règles de la carrière : divisions, points, argent, améliorations, sauvegarde |
-| `scripts/career_ui.gd` | Écrans de la carrière : saison, atelier, résultats |
+| `scripts/career_ui.gd` | Écrans de la carrière : menu de division, classement, divisions, atelier, résultats |
+| `scripts/ui_kit.gd` | Charte pixel : palette, police, thème, cadres, filtre de palette |
 | `scripts/track_defs.gd` | Données des circuits (tracé, profil de hauteur, bosses, trous, ambiance) |
 | `scripts/track.gd` | Échantillonnage de la piste, requêtes de surface, profil de vitesse de l'IA, maillage |
 | `scripts/car.gd` | Physique du buggy (corps rigide, suspensions, adhérence), dégâts, visuel, son du moteur |
