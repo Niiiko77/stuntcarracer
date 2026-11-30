@@ -297,35 +297,83 @@ func show_board() -> void:
 
 # ================================================================ atelier
 
+const SHORT_NAMES := {"engine": "MOTEUR", "turbo": "TURBO", "suspension": "SUSPENS.", "tires": "PNEUS", "chassis": "CHÂSSIS"}
+
+
+## Tuile d'atelier : un bouton avec une icône 16×16, un titre et deux lignes d'info.
+func _tile(parent: Control, icon_name: String, w: int) -> Button:
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(w, 46)
+	parent.add_child(b)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 1)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(v)
+	v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	v.offset_top = 3
+	v.alignment = BoxContainer.ALIGNMENT_BEGIN
+	var ic := TextureRect.new()
+	ic.texture = PixelArt.icon(icon_name)
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	ic.custom_minimum_size = Vector2(16, 16)
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(ic)
+	for k in 2:
+		var l := UiKit.label(v, "", 8, UiKit.DARK, k == 0)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		l.name = "L%d" % k
+	return b
+
+
+func _tile_text(b: Button, line0: String, line1: String) -> void:
+	(b.find_child("L0", true, false) as Label).text = line0
+	(b.find_child("L1", true, false) as Label).text = line1
+	var col := Color("4a4f5c") if b.disabled else UiKit.DARK
+	for n in ["L0", "L1"]:
+		(b.find_child(n, true, false) as Label).add_theme_color_override("font_color", col)
+
+
 func _build_shop() -> void:
 	var s := _sign()
 	shop = s[0]
 	var v: VBoxContainer = s[1]
-	v.add_theme_constant_override("separation", 2)
+	v.add_theme_constant_override("separation", 3)
 	_centered(UiKit.title(v, "ATELIER", 16))
 	shop_money = _centered(UiKit.label(v, "", 8, UiKit.WHITE, true))
-	shop_damage = UiKit.label(v, "", 8, UiKit.DIM)
-	shop_repair_all = UiKit.option(v, 1, "", 250)
+	var rep := HBoxContainer.new()
+	rep.add_theme_constant_override("separation", 3)
+	rep.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_child(rep)
+	shop_damage = UiKit.label(rep, "", 8, UiKit.DIM)
+	shop_damage.custom_minimum_size = Vector2(80, 0)
+	shop_damage.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	shop_repair_all = _tile(rep, "repair", 96)
 	shop_repair_all.pressed.connect(func():
 		career.repair(career.damage)
 		_refresh_shop())
-	shop_repair_part = UiKit.option(v, 2, "", 250)
+	shop_repair_all.focus_entered.connect(func(): shop_desc.text = "Remet le châssis à neuf.")
+	shop_repair_part = _tile(rep, "repair", 96)
 	shop_repair_part.pressed.connect(func():
 		career.repair(25.0)
 		_refresh_shop())
-	var n := 3
+	shop_repair_part.focus_entered.connect(func(): shop_desc.text = "Répare 25 % des dégâts, pour économiser.")
+	var up := HBoxContainer.new()
+	up.add_theme_constant_override("separation", 3)
+	v.add_child(up)
 	for key in Career.UPGRADE_ORDER:
-		var b := UiKit.option(v, n, "", 250)
 		var k: String = key
+		var b := _tile(up, k, 54)
+		b.custom_minimum_size.y = 56
 		b.pressed.connect(func():
 			career.buy(k)
 			_refresh_shop())
-		b.focus_entered.connect(func(): shop_desc.text = Career.UPGRADES[k].desc)
+		b.focus_entered.connect(func(): shop_desc.text = "%s : %s" % [Career.UPGRADES[k].name, Career.UPGRADES[k].desc])
 		shop_rows[key] = b
-		n += 1
 	shop_desc = UiKit.label(v, "", 8, UiKit.DIM)
-	shop_desc.custom_minimum_size = Vector2(250, 10)
-	shop_back = UiKit.option(v, n, "Retour", 250)
+	shop_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	shop_desc.custom_minimum_size = Vector2(282, 20)
+	shop_back = UiKit.option(v, 0, "Retour", 282)
 	shop_back.pressed.connect(show_div_menu)
 	shop_back.focus_entered.connect(func(): shop_desc.text = "Les adversaires s'améliorent aussi à chaque division.")
 
@@ -337,22 +385,27 @@ func show_shop() -> void:
 
 func _refresh_shop() -> void:
 	shop_money.text = "BUDGET : " + UiKit.money(career.money)
-	shop_damage.text = "Châssis : %d %% de dégâts" % int(career.damage)
+	shop_damage.text = "CHÂSSIS\n%d %% DE\nDÉGÂTS" % int(career.damage)
 	var full := career.repair_cost(career.damage)
-	shop_repair_all.text = "1.  Tout réparer   %s" % UiKit.money(full)
 	shop_repair_all.disabled = career.damage <= 0.0 or full > career.money
+	_tile_text(shop_repair_all, "TOUT", UiKit.money(full))
 	var part := career.repair_cost(minf(25.0, career.damage))
-	shop_repair_part.text = "2.  Réparer 25 %%   %s" % UiKit.money(part)
 	shop_repair_part.disabled = career.damage <= 0.0 or part > career.money
-	var n := 3
+	_tile_text(shop_repair_part, "25 %", UiKit.money(part))
 	for key in Career.UPGRADE_ORDER:
 		var b: Button = shop_rows[key]
 		var lvl: int = career.upgrades[key]
 		var price := career.next_price(key)
-		var u: Dictionary = Career.UPGRADES[key]
-		b.text = "%d.  %s %s   %s" % [n, u.name, UiKit.pips(lvl), "max" if price < 0 else UiKit.money(price)]
 		b.disabled = price < 0 or price > career.money
-		n += 1
+		_tile_text(b, SHORT_NAMES[key], "MAX" if price < 0 else UiKit.money(price))
+		var pips := b.find_child("Pips", true, false) as Label
+		if pips == null:
+			pips = UiKit.label(b.get_child(0), "", 8, UiKit.DARK)
+			pips.name = "Pips"
+			pips.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			pips.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			b.get_child(0).move_child(pips, 1)
+		pips.text = UiKit.pips(lvl)
 
 
 # ================================================================ résultats

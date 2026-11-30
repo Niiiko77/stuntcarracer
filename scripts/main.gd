@@ -2,7 +2,7 @@ extends Node
 ## Gestionnaire de jeu : menus, carrière, construction du monde, compte à rebours,
 ## courses à plusieurs voitures, collisions entre voitures, caméra et résultats.
 
-enum State { MENU, CAREER, PRESENT, COUNTDOWN, RACE, DONE }
+enum State { INTRO, MENU, CAREER, PRESENT, COUNTDOWN, RACE, DONE }
 
 const LAPS := 3
 const SKILLS := [0.84, 0.92, 0.985]
@@ -146,7 +146,7 @@ func _ready() -> void:
 		autotest = true
 		start_race(idx, "duel")
 	else:
-		go_menu()
+		_start_intro()
 
 
 # ================================================================ entrées
@@ -197,6 +197,14 @@ func _setup_input() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if state == State.INTRO:
+		if event.is_pressed() and not event.is_echo() and (event is InputEventKey or event is InputEventJoypadButton or event is InputEventMouseButton):
+			if intro_phase == 0:
+				_intro_title_scene()
+			elif intro_t > 0.6:
+				_end_intro()
+			get_viewport().set_input_as_handled()
+		return
 	if state == State.MENU or state == State.CAREER:
 		return
 	if state == State.PRESENT:
@@ -263,11 +271,9 @@ func _build_world(idx: int) -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
-	var psm := ProceduralSkyMaterial.new()
-	psm.sky_top_color = e.sky_top
-	psm.sky_horizon_color = e.sky_hor
-	psm.ground_horizon_color = e.sky_hor
-	psm.ground_bottom_color = e.ground_b
+	var psm := PanoramaSkyMaterial.new()
+	psm.panorama = PixelArt.sky(e.sky_top, e.sky_hor, e.ground_b, 3 + idx)
+	psm.filter = false
 	sky.sky_material = psm
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
@@ -311,17 +317,8 @@ func _build_world(idx: int) -> void:
 		radius = maxf(radius, Vector2(track.px[i] - cx, track.pz[i] - cz).length())
 	track_center = Vector3(cx, 0, cz)
 
-	# sol en damier
-	var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
-	img.fill(e.ground_a)
-	img.fill_rect(Rect2i(0, 0, 32, 32), e.ground_b)
-	img.fill_rect(Rect2i(32, 32, 32, 32), e.ground_b)
-	img.generate_mipmaps()
-	var gm := StandardMaterial3D.new()
-	gm.albedo_texture = ImageTexture.create_from_image(img)
-	gm.uv1_scale = Vector3(200, 200, 1)
-	gm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS_ANISOTROPIC
-	gm.roughness = 1.0
+	# sol : herbe en pixels et grandes parcelles
+	var gm := PixelArt.ground_material(e.ground_a, e.ground_b)
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(4000, 4000)
 	var ground := MeshInstance3D.new()
@@ -331,9 +328,7 @@ func _build_world(idx: int) -> void:
 	world.add_child(ground)
 
 	# montagnes à l'horizon
-	var rock := StandardMaterial3D.new()
-	rock.albedo_color = e.rock
-	rock.roughness = 1.0
+	var rock := PixelArt.rock_material(e.rock)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 7 + idx
 	for k in 44:
@@ -483,7 +478,7 @@ func _preview_track(idx: int) -> void:
 # ================================================================ simulation
 
 func _physics_process(dt: float) -> void:
-	if get_tree().paused or player == null or state in [State.MENU, State.CAREER, State.PRESENT]:
+	if get_tree().paused or player == null or state in [State.INTRO, State.MENU, State.CAREER, State.PRESENT]:
 		return
 	var racing := state == State.RACE
 	for c in cars:
@@ -664,6 +659,9 @@ static func _closest_seg_seg(p1: Vector3, q1: Vector3, p2: Vector3, q2: Vector3)
 # ================================================================ image par image
 
 func _process(dt: float) -> void:
+	if state == State.INTRO:
+		_intro_process(dt)
+		return
 	if state == State.MENU or state == State.CAREER:
 		_menu_camera(dt)
 		if menu_shot != "":
@@ -841,3 +839,136 @@ func _autotest_next_career_race() -> void:
 		career.buy(cheapest)
 		print("  achat : %s niveau %d" % [Career.UPGRADES[cheapest].name, career.upgrades[cheapest]])
 	start_race.call_deferred(career.track_index(), "career")
+
+
+# ================================================================ introduction
+
+var intro: CanvasLayer
+var intro_bg: ColorRect
+var intro_logo: TextureRect
+var intro_title: Label
+var intro_press: Label
+var intro_phase := 0
+var intro_t := 0.0
+var intro_path := []          # [indice de départ, indice d'arrivée, indice caméra]
+
+
+## Écran PaPycat puis écran titre « HARD STUNT ».
+func _start_intro() -> void:
+	state = State.INTRO
+	intro_phase = 0
+	intro_t = 0.0
+	intro = CanvasLayer.new()
+	intro.layer = 3
+	add_child(intro)
+	var root := Control.new()
+	root.theme = UiKit.theme()
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	intro.add_child(root)
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	intro_bg = ColorRect.new()
+	intro_bg.color = Color("12151e")
+	root.add_child(intro_bg)
+	intro_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	intro_logo = TextureRect.new()
+	intro_logo.texture = load("res://assets/papycat.png")
+	intro_logo.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	intro_logo.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	intro_logo.modulate.a = 0.0
+	root.add_child(intro_logo)
+	intro_logo.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var top := VBoxContainer.new()
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(top)
+	top.anchor_right = 1.0
+	top.offset_top = 10
+	intro_title = UiKit.title(top, "HARD STUNT", 32, UiKit.AMBER)
+	intro_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	intro_title.add_theme_constant_override("outline_size", 3)
+	intro_title.add_theme_constant_override("shadow_offset_y", 3)
+	intro_title.visible = false
+	intro_press = UiKit.label(root, "APPUYEZ SUR UNE TOUCHE", 8, UiKit.WHITE, true)
+	intro_press.add_theme_color_override("font_outline_color", UiKit.DARK)
+	intro_press.add_theme_constant_override("outline_size", 2)
+	intro_press.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	intro_press.anchor_left = 0.0
+	intro_press.anchor_right = 1.0
+	intro_press.anchor_top = 1.0
+	intro_press.anchor_bottom = 1.0
+	intro_press.offset_top = -16
+	intro_press.visible = false
+
+
+func _intro_title_scene() -> void:
+	intro_phase = 1
+	intro_t = 0.0
+	intro_bg.visible = false
+	intro_logo.visible = false
+	track_idx = 0
+	_build_world(0)
+	var g: Array = track.gap_ranges[0]
+	intro_path = [int(g[0]) - 120, int(g[1]) + 21, int(g[1]) + 30]
+	var a := _make_car(PLAYER_COLOR, false, "A")
+	var b := _make_car(Color("d8432f"), false, "B")
+	for c in [a, b]:
+		c.boosting = true
+		c.drive = 1.0
+		c.vF = 45.0
+		for k in 4:
+			c.w_vlong[k] = 45.0
+
+
+func _intro_process(dt: float) -> void:
+	intro_t += dt
+	if intro_phase == 0:
+		var a := clampf(intro_t / 0.5, 0.0, 1.0) * clampf((2.8 - intro_t) / 0.5, 0.0, 1.0)
+		intro_logo.modulate.a = a
+		if menu_shot.ends_with("splash.png") and intro_t > 1.4:
+			get_viewport().get_texture().get_image().save_png(menu_shot)
+			get_tree().quit()
+		if intro_t > 2.9:
+			_intro_title_scene()
+		return
+	# caméra au ras de la piste, juste après le saut, tournée vers le tremplin
+	var ic: int = intro_path[2]
+	var cam_pos := track.point(ic, 0.0) + track.NR[ic] * 1.0
+	camera.fov = 74.0
+	camera.global_position = cam_pos
+	camera.look_at(track.point(int(intro_path[0]) + 40, 0.0) + Vector3(0, 9.0, 0), Vector3.UP)
+	# les deux buggies sautent vers l'écran et ralentissent jusqu'à s'y figer
+	var lanes := [-1.7, 1.9]
+	var delays := [0.0, 0.22]
+	for k in cars.size():
+		var c: Car = cars[k]
+		var p := clampf((intro_t - delays[k]) / 2.3, 0.0, 1.0)
+		var e := 1.0 - pow(1.0 - p, 3.0)
+		var fi := lerpf(float(intro_path[0]), float(intro_path[1]) - k * 4.0, e)
+		var i := int(fi)
+		var lift_t := smoothstep(float(intro_path[1]) - 70.0, float(intro_path[1]), fi)
+		var bob := sin(intro_t * 3.0 + k) * 0.08 * p
+		c.pos = track.point(i, lanes[k]) + track.NR[i] * (0.9 + lift_t * 1.1 + bob)
+		var basis := Basis(track.R[i], track.NR[i], -track.T[i])
+		basis = basis * Basis(Vector3.RIGHT, 0.22 * lift_t) * Basis(Vector3.BACK, (0.12 if k == 0 else -0.12) * lift_t)
+		c.q = basis.get_rotation_quaternion()
+		for w in 4:
+			c.w_dist[w] = Car.REST + Car.RAD - 0.12 * (1.0 - lift_t)
+			c.w_vlong[w] = 45.0 * (1.0 - e) + 8.0
+		c.steer = 0.0
+		c.update_visual(dt)
+	var show := intro_t > 2.0
+	if show and not intro_title.visible:
+		intro_title.visible = true
+		intro_title.pivot_offset = intro_title.size * 0.5
+	if intro_title.visible:
+		var s := maxf(1.0, 2.2 - (intro_t - 2.0) * 6.0)
+		intro_title.scale = Vector2(s, s)
+	intro_press.visible = intro_t > 2.6 and fmod(intro_t, 1.0) < 0.65
+	if menu_shot != "" and intro_t > 3.2:
+		get_viewport().get_texture().get_image().save_png(menu_shot)
+		get_tree().quit()
+
+
+func _end_intro() -> void:
+	intro.queue_free()
+	intro = null
+	go_menu()

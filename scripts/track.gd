@@ -465,8 +465,8 @@ func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, col:
 func _build_mesh() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var c_a := Color("3b404b")
-	var c_b := Color("454b57")
+	var c_a := Color("454b57")
+	var c_b := Color("50566a")
 	var c_red := Color("d23b2a")
 	var c_white := Color("eeeeee")
 	var c_side := Color("2a2e36")
@@ -506,6 +506,12 @@ func _build_mesh() -> void:
 	mat.vertex_color_is_srgb = true
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.roughness = 0.9
+	# grain d'asphalte en pixels, plaqué selon les coordonnées du monde (un motif tous les 2 m)
+	mat.albedo_texture = PixelArt.asphalt()
+	mat.uv1_triplanar = true
+	mat.uv1_world_triplanar = true
+	mat.uv1_scale = Vector3(0.5, 0.5, 0.5)
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = mat
@@ -533,7 +539,7 @@ func _build_pillars() -> void:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	var box := BoxMesh.new()
-	box.size = Vector3(0.8, 1.0, 0.8)
+	box.size = Vector3(1.2, 1.0, 1.2)
 	mm.mesh = box
 	mm.instance_count = list.size()
 	for k in list.size():
@@ -542,7 +548,15 @@ func _build_pillars() -> void:
 		mm.set_instance_transform(k, t)
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
+	# pylônes en treillis : poutrelles avec des jours transparents
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color("8d8f96")
+	mat.albedo_texture = PixelArt.girder()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	mat.alpha_scissor_threshold = 0.5
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.uv1_triplanar = true
+	mat.uv1_world_triplanar = true
+	mat.uv1_scale = Vector3(1.0, 1.0, 1.0)
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	mmi.material_override = mat
 	add_child(mmi)

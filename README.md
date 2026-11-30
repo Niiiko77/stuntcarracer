@@ -1,4 +1,4 @@
-# Haute Voltige
+# Hard Stunt
 
 Duels de buggies V8 sur des circuits suspendus, sans rambardes. Projet Godot 4.3.
 
@@ -57,6 +57,10 @@ Les réglages (adversaires, prix, effets des améliorations, circuits de chaque 
 Pour ajouter un circuit, il suffit d'ajouter une fonction dans `scripts/track_defs.gd` et de la référencer dans `all()`. Un looping s'ajoute avec la clé `loops` (position dans le tour, rayon au sommet), sur une ligne droite plate d'au moins 150 m de part et d'autre.
 
 ## Graphismes
+
+- Au lancement : l'écran **PaPycat** (`assets/papycat.png`), puis l'écran titre **HARD STUNT** où deux buggies sautent vers le joueur. Une touche passe chaque écran.
+- Décor en pixel art généré par code (`scripts/pixel_art.gd`) : grain d'asphalte, herbe et parcelles de champs, pylônes en treillis, ciel tramé avec nuages, montagnes rayées et enneigées.
+- Icônes 16×16 de l'atelier (clé, moteur, réservoir turbo, ressort, pneu, châssis), dessinées dans le même fichier.
 
 - Le jeu est rendu en **400×225 pixels**, puis agrandi sans lissage par un facteur entier (×4 par défaut, fenêtre 1600×900). En plein écran, la zone de jeu s'élargit pour remplir l'écran.
 - Un filtre ramène l'image 3D à une **palette de 39 couleurs** avec un tramage ordonné, pour un rendu « 16 bits ».

@@ -216,7 +216,7 @@ func update_race(car: Car, laps: int, cars: Array, dt: float) -> void:
 func _menu_sign(ov: Control, heading: String) -> VBoxContainer:
 	var content := UiKit.sign_panel(UiKit.center_of(ov))
 	var v := _vbox(content, 3)
-	var t := UiKit.title(v, "HAUTE VOLTIGE", 24, UiKit.AMBER)
+	var t := UiKit.title(v, "HARD STUNT", 24, UiKit.AMBER)
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	if heading != "":
 		var hl := UiKit.label(v, heading, 8, UiKit.WHITE, true)
