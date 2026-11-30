@@ -25,12 +25,25 @@ Le projet n'a ni scène ni ressource à éditer à la main : circuits, voitures 
 
 Les touches lettres sont lues par position physique : Z/Q/S/D sur un clavier AZERTY correspondent à W/A/S/D en QWERTY.
 
-## Règles
+## Carrière
 
-- Course en duel sur 3 tours contre l'ordinateur, départ arrêté après un compte à rebours.
+- **4 divisions de 3 pilotes** : vous et deux adversaires, l'un prudent et l'autre casse-cou. On commence en division 4.
+- **Une saison = 4 courses** : 3 courses à trois (points 3 / 1 / 0, épave = 0), puis une **finale en duel** entre les deux premiers.
+- Le 3e de la saison est éliminé et descend de division. Le vainqueur de la finale monte. Gagner la finale de division 1, c'est être champion.
+- **Argent** : chaque course rapporte selon la place (plus en division haute), avec un bonus pour le meilleur tour.
+- **Les dégâts restent d'une course à l'autre.** Entre deux courses, l'atelier permet de réparer ou d'acheter des améliorations (3 niveaux chacune) : moteur, réservoir turbo, suspensions, pneus, châssis renforcé.
+- Une voiture en épave ne peut pas courir ; si le budget ne suffit pas, le mécanicien la rafistole gratuitement à 80 % de dégâts.
+- Abandonner une course depuis la pause compte comme une dernière place sans points.
+- La carrière est sauvegardée automatiquement dans `user://career.json`.
+
+Les réglages (adversaires, prix, effets des améliorations, circuits de chaque division) sont regroupés en haut de `scripts/career.gd`.
+
+## Règles de course
+
+- 3 tours, départ arrêté après un compte à rebours.
 - Le turbo a une réserve limitée, rechargée de 40 % à chaque tour.
-- Les atterrissages brutaux et les chocs abîment le châssis. À 100 %, la voiture est une épave et la course est perdue.
-- Une chute fait intervenir la grue, qui replace la voiture sur la piste (+6 % de dégâts).
+- Les atterrissages brutaux et les chocs abîment le châssis. À 100 %, la voiture est une épave.
+- Une chute fait intervenir la grue, qui replace la voiture sur la piste (+6 % de dégâts). Pendant 2 secondes, elle ne peut pas être percutée.
 - Les records du tour sont enregistrés dans `user://records.cfg`.
 
 ## Circuits
@@ -38,6 +51,7 @@ Les touches lettres sont lues par position physique : Z/Q/S/D sur un clavier AZE
 - **Le Tremplin** : boucle d'environ 1,3 km, saut sur la ligne droite, deux séries de bosses.
 - **Le Grand Huit** : huit couché avec un pont, saut en descente juste après le pont.
 - **Les Montagnes Russes** : piste étroite, fortes pentes, saut en marche descendante.
+- **Le Belvédère** : le circuit des débutants, large et doux, avec un petit saut.
 
 Pour ajouter un circuit, il suffit d'ajouter une fonction dans `scripts/track_defs.gd` et de la référencer dans `all()`.
 
@@ -45,7 +59,9 @@ Pour ajouter un circuit, il suffit d'ajouter une fonction dans `scripts/track_de
 
 | Fichier | Rôle |
 |---|---|
-| `scripts/main.gd` | Menu, construction du monde, déroulé de la course, collisions entre voitures, caméra |
+| `scripts/main.gd` | Menus, construction du monde, déroulé des courses, collisions entre voitures, caméra |
+| `scripts/career.gd` | Règles de la carrière : divisions, points, argent, améliorations, sauvegarde |
+| `scripts/career_ui.gd` | Écrans de la carrière : saison, atelier, résultats |
 | `scripts/track_defs.gd` | Données des circuits (tracé, profil de hauteur, bosses, trous, ambiance) |
 | `scripts/track.gd` | Échantillonnage de la piste, requêtes de surface, profil de vitesse de l'IA, maillage |
 | `scripts/car.gd` | Physique du buggy (corps rigide, suspensions, adhérence), dégâts, visuel, son du moteur |
@@ -62,7 +78,13 @@ Une course entre deux IA, sans affichage :
 godot --headless --path . --fixed-fps 240 -- --autotest --track=0
 ```
 
-`--track` vaut 0, 1 ou 2. Le terminal affiche les chocs, les chutes et le résultat.
+`--track` vaut 0 à 3. Le terminal affiche les chocs, les chutes et le résultat.
+
+Une carrière jouée automatiquement (le joueur est piloté par l'ordinateur), sur une sauvegarde de test séparée :
+
+```bash
+godot --headless --path . --fixed-fps 240 -- --autocareer=8
+```
 
 ## Exporter un exécutable Windows
 

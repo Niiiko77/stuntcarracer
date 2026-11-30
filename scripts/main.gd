@@ -1,26 +1,30 @@
 extends Node
-## Gestionnaire de jeu : menu, construction du monde, compte à rebours, course en duel,
-## collisions entre voitures, caméra et résultats.
+## Gestionnaire de jeu : menus, carrière, construction du monde, compte à rebours,
+## courses à plusieurs voitures, collisions entre voitures, caméra et résultats.
 
-enum State { MENU, COUNTDOWN, RACE, DONE }
+enum State { MENU, CAREER, COUNTDOWN, RACE, DONE }
 
 const LAPS := 3
 const SKILLS := [0.84, 0.92, 0.985]
 const RECORDS_PATH := "user://records.cfg"
 const COCKPIT := Vector3(0, 1.12, 0.38)
+const PLAYER_COLOR := Color("2f7de1")
 
 var hud: Hud
+var career_ui: CareerUI
+var career: Career
 var world: Node3D
 var track: Track
 var player: Car
-var rival: Car
-var ai: AIDriver
-var ai_self: AIDriver
+var cars: Array[Car] = []
+var drivers := {}            # Car -> AIDriver
+var car_ids := {}            # Car -> identifiant de carrière ("player", "a", "b")
+var bump_pairs := {}
 var camera: Camera3D
 var thump_player: AudioStreamPlayer
 
 var state := State.MENU
-var mode := "duel"
+var mode := "duel"           # "career", "duel" ou "free"
 var track_idx := 0
 var countdown := 0.0
 var last_count := -1
@@ -33,9 +37,12 @@ var menu_angle := 0.0
 var track_center := Vector3.ZERO
 var prev_laps := 0
 var prev_fallen := false
-var bumping := false
+var abandoned := false
 
+# tests automatiques (voir README)
 var autotest := false
+var auto_career := 0
+var auto_done := 0
 var test_t := 0.0
 var test_next := 0.0
 var test_bump := -1.0
@@ -54,31 +61,66 @@ func _ready() -> void:
 	hud.start_requested.connect(start_race)
 	hud.resume_requested.connect(func(): _set_paused(false))
 	hud.restart_requested.connect(func(): start_race(track_idx, mode))
-	hud.menu_requested.connect(go_menu)
+	hud.menu_requested.connect(_on_leave_race)
 	hud.quit_requested.connect(func(): get_tree().quit())
+	hud.career_continue_requested.connect(func(): open_career(false))
+	hud.career_new_requested.connect(func(): open_career(true))
+	hud.preview_requested.connect(_preview_track)
+	career_ui = CareerUI.new()
+	add_child(career_ui)
+	career_ui.race_requested.connect(func(): start_race(career.track_index(), "career"))
+	career_ui.menu_requested.connect(go_menu)
 	thump_player = AudioStreamPlayer.new()
 	thump_player.stream = _make_thump()
 	add_child(thump_player)
 
 	var args := OS.get_cmdline_user_args()
+	var idx := 0
 	for a in args:
 		if a.begins_with("--menushot="):
 			menu_shot = a.substr(11)
-	if "--autotest" in args:
+		elif a.begins_with("--track="):
+			idx = int(a.substr(8))
+		elif a.begins_with("--shots="):
+			for v in a.substr(8).split(","):
+				test_shots.append(float(v))
+		elif a.begins_with("--out="):
+			test_out = a.substr(6)
+		elif a.begins_with("--cam="):
+			cam_mode = int(a.substr(6))
+		elif a.begins_with("--bump="):
+			test_bump = float(a.substr(7))
+		elif a.begins_with("--autocareer="):
+			auto_career = int(a.substr(13))
+	var screen := ""
+	for a in args:
+		if a.begins_with("--screen="):
+			screen = a.substr(9)
+	if screen != "":
+		# captures d'écran des menus de carrière, sur une sauvegarde de test
+		Career.save_path = "user://career_screens.json"
+		career = Career.new()
+		career.money = 5200
+		career.damage = 34.0
+		career.round_idx = 1
+		career.points = {"player": 3, "a": 1, "b": 0}
+		career.upgrades.turbo = 1
+		career.save()
+		career_ui.career = career
+		_show_career_hub()
+		if screen == "shop":
+			career_ui.show_shop()
+		elif screen == "menu":
+			go_menu()
+		return
+	if auto_career > 0:
 		autotest = true
-		var idx := 0
-		for a in args:
-			if a.begins_with("--track="):
-				idx = int(a.substr(8))
-			if a.begins_with("--shots="):
-				for v in a.substr(8).split(","):
-					test_shots.append(float(v))
-			if a.begins_with("--out="):
-				test_out = a.substr(6)
-			if a.begins_with("--cam="):
-				cam_mode = int(a.substr(6))
-			if a.begins_with("--bump="):
-				test_bump = float(a.substr(7))
+		Career.save_path = "user://career_autotest.json"
+		Career.delete_save()
+		career = Career.new()
+		start_race(career.track_index(), "career")
+	elif "--autotest" in args:
+		autotest = true
 		start_race(idx, "duel")
 	else:
 		go_menu()
@@ -132,7 +174,7 @@ func _setup_input() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if state == State.MENU:
+	if state == State.MENU or state == State.CAREER:
 		return
 	if event.is_action_pressed("pause") and state != State.DONE:
 		_set_paused(not get_tree().paused)
@@ -148,13 +190,24 @@ func _unhandled_input(event: InputEvent) -> void:
 		cam_snap = true
 	elif event.is_action_pressed("mute"):
 		muted = not muted
-		for c in _cars():
+		for c in cars:
 			c.muted = muted
 
 
 func _set_paused(on: bool) -> void:
 	get_tree().paused = on
-	hud.show_pause(on)
+	hud.show_pause(on, mode == "career")
+
+
+## Bouton « Retour au menu » / « Abandonner » de la pause et des résultats.
+func _on_leave_race() -> void:
+	if mode == "career" and state in [State.COUNTDOWN, State.RACE]:
+		get_tree().paused = false
+		hud.show_pause(false)
+		abandoned = true
+		_end_race()
+	else:
+		go_menu()
 
 
 # ================================================================ monde
@@ -166,7 +219,8 @@ func _build_world(idx: int) -> void:
 	world.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(world)
 	player = null
-	rival = null
+	cars.clear()
+	drivers.clear()
 	var d: Dictionary = TrackDefs.all()[idx]
 	var e: Dictionary = d.env
 
@@ -270,25 +324,18 @@ func _build_world(idx: int) -> void:
 	camera.current = true
 
 
-func _make_car(color: Color, is_player: bool, name_: String) -> Car:
+func _make_car(color: Color, is_player: bool, name_: String, id := "") -> Car:
 	var c := Car.new()
 	world.add_child(c)
 	c.setup(track, color, is_player, name_)
+	c.id = id
 	c.muted = muted or autotest
 	if is_player:
 		c.hit.connect(_on_player_hit)
 	if autotest:
-		c.hit.connect(func(x: float): print("  choc %s %.1f à %.3f du tour, %d km/h, roues au sol %d" % [c.display_name, x, float(c.hint) / track.N, int(c.vF * 3.6), c.grounded]))
+		c.hit.connect(func(x: float): print("  choc %s %.1f à %.3f du tour, %d km/h" % [c.display_name, x, float(c.hint) / track.N, int(c.vF * 3.6)]))
+	cars.append(c)
 	return c
-
-
-func _cars() -> Array[Car]:
-	var out: Array[Car] = []
-	if player:
-		out.append(player)
-	if rival:
-		out.append(rival)
-	return out
 
 
 func start_race(idx: int, mode_: String) -> void:
@@ -297,67 +344,114 @@ func start_race(idx: int, mode_: String) -> void:
 	mode = mode_
 	_build_world(idx)
 	var grid := track.N - 12
-	var lane := track.half * 0.45
-	player = _make_car(Color("2f7de1"), true, "Vous")
-	if mode == "duel":
-		rival = _make_car(Color("d8432f"), false, "Adversaire")
-		player.place_at(grid, -lane, false)
-		rival.place_at(grid, lane, false)
-		ai = AIDriver.new()
-		ai.skill = SKILLS[hud.difficulty]
+	if mode == "career":
+		for id in career.participants():
+			var c: Car
+			if id == "player":
+				c = _make_car(PLAYER_COLOR, true, "Vous", id)
+				c.apply_upgrades(career.upgrades)
+				c.damage = career.damage
+				player = c
+			else:
+				var r := career.rival(id)
+				c = _make_car(Color(String(r.color)), false, String(r.name), id)
+				var lvl := career.rival_upgrade_level()
+				c.apply_upgrades({"engine": lvl, "turbo": lvl, "suspension": lvl, "tires": lvl, "chassis": lvl})
+				drivers[c] = AIDriver.from_profile(r)
 	else:
-		ai = null
-		player.place_at(grid, 0.0, false)
-	for c in _cars():
-		c.progress = -12
+		player = _make_car(PLAYER_COLOR, true, "Vous", "player")
+		if mode == "duel":
+			var r := _make_car(Color("d8432f"), false, "Adversaire", "a")
+			drivers[r] = AIDriver.from_profile({"skill": SKILLS[hud.difficulty], "boost": 25.0})
+	# grille : toutes les voitures de front
+	var n := cars.size()
+	for k in n:
+		var u := 0.0 if n == 1 else lerpf(-1.0, 1.0, float(k) / (n - 1)) * track.half * (0.45 if n == 2 else 0.55)
+		cars[k].place_at(grid, u, false)
+		cars[k].progress = -12
 	if autotest:
-		ai_self = AIDriver.new()
-		ai_self.skill = 0.92
+		drivers[player] = AIDriver.from_profile({"skill": 0.9, "boost": 25.0})
+	bump_pairs.clear()
+	abandoned = false
 	state = State.COUNTDOWN
 	countdown = 0.0 if autotest else 3.999
 	last_count = -1
 	prev_laps = 0
 	prev_fallen = false
 	cam_snap = true
+	test_t = 0.0
+	test_next = 0.0
 	hud.show_menu(false)
 	hud.show_results(false)
 	hud.show_pause(false)
-	hud.show_race_hud(true, mode == "duel")
+	career_ui.hide_all()
+	hud.show_race_hud(true, n > 1)
 	hud.message("", "", 0.0)
 
 
 func go_menu() -> void:
 	get_tree().paused = false
 	state = State.MENU
+	career_ui.hide_all()
 	_build_world(track_idx)
 	hud.show_race_hud(false)
 	hud.show_pause(false)
 	hud.show_results(false)
 	hud.set_tracks(TrackDefs.all(), records)
-	hud.show_menu(true)
+	var summary := ""
+	if Career.has_save():
+		var c := Career.load_saved()
+		summary = "Division %d, %s" % [c.division, c.round_label().to_lower()]
+	hud.show_menu(true, summary)
+
+
+func open_career(new_game: bool) -> void:
+	if new_game:
+		Career.delete_save()
+		career = Career.new()
+		career.save()
+	else:
+		career = Career.load_saved()
+	career_ui.career = career
+	_show_career_hub()
+
+
+func _show_career_hub() -> void:
+	get_tree().paused = false
+	state = State.CAREER
+	hud.show_menu(false)
+	hud.show_race_hud(false)
+	track_idx = career.track_index()
+	_build_world(track_idx)
+	career_ui.show_hub()
+
+
+func _preview_track(idx: int) -> void:
+	if state == State.MENU and idx != track_idx:
+		track_idx = idx
+		_build_world(idx)
 
 
 # ================================================================ simulation
 
 func _physics_process(dt: float) -> void:
-	if get_tree().paused or state == State.MENU or player == null:
+	if get_tree().paused or player == null or state in [State.MENU, State.CAREER]:
 		return
 	var racing := state == State.RACE
-	for c in _cars():
+	for c in cars:
 		c.controllable = racing and not c.finished
-	if player.controllable:
-		if autotest:
-			ai_self.update(player, rival, dt)
-		else:
-			player.in_throttle = Input.get_action_strength("accelerate")
-			player.in_brake = Input.get_action_strength("brake")
-			player.in_steer = Input.get_axis("steer_left", "steer_right")
-			player.in_boost = Input.is_action_pressed("boost")
-	if rival:
-		if rival.controllable:
-			ai.update(rival, player, dt)
-		_car_collision(player, rival)
-	for c in _cars():
+	if player.controllable and not drivers.has(player):
+		player.in_throttle = Input.get_action_strength("accelerate")
+		player.in_brake = Input.get_action_strength("brake")
+		player.in_steer = Input.get_axis("steer_left", "steer_right")
+		player.in_boost = Input.is_action_pressed("boost")
+	for c in drivers:
+		if (c as Car).controllable:
+			(drivers[c] as AIDriver).update(c, cars, dt)
+	for i in cars.size():
+		for j in range(i + 1, cars.size()):
+			_car_collision(cars[i], cars[j], i * 8 + j)
+	for c in cars:
 		c.step(dt)
 		c.logic(dt, racing)
 	if racing:
@@ -365,10 +459,9 @@ func _physics_process(dt: float) -> void:
 
 
 func _race_events() -> void:
-	# messages pour le joueur
 	if player.laps_done != prev_laps:
 		prev_laps = player.laps_done
-		if mode == "duel" and player.laps_done < LAPS:
+		if mode != "free" and player.laps_done < LAPS:
 			var big := "DERNIER TOUR" if player.laps_done == LAPS - 1 else "TOUR %d / %d" % [player.laps_done + 1, LAPS]
 			hud.message(big, Hud.fmt(player.last_lap) + "  ·  turbo +40", 2.2)
 		elif mode == "free":
@@ -376,27 +469,38 @@ func _race_events() -> void:
 			hud.message("RECORD DU TOUR" if rec else "TOUR %d" % player.laps_done, Hud.fmt(player.last_lap) + "  ·  turbo +40", 2.2)
 			_save_record(player.last_lap)
 	if autotest:
-		for c in _cars():
+		for c in cars:
 			if c.fallen and c.fall_t == 0.0:
 				print("  chute %s à %.3f du tour, %d km/h" % [c.display_name, float(c.hint) / track.N, int(c.vF * 3.6)])
 	if player.fallen and not prev_fallen:
 		hud.message("SORTIE DE PISTE", "La grue vous remet en piste…", 1.8)
 	prev_fallen = player.fallen
 
-	if mode == "duel":
-		for c in _cars():
-			if not c.finished and c.laps_done >= LAPS:
-				c.finished = true
-		if player.finished or player.wrecked:
+	if mode == "free":
+		if player.wrecked:
 			_end_race()
-	elif player.wrecked:
+		return
+	for c in cars:
+		if not c.finished and c.laps_done >= LAPS:
+			c.finished = true
+			if c != player and not player.finished:
+				hud.message("%s a franchi l'arrivée" % c.display_name, "", 1.5)
+	var all_out := true
+	for c in cars:
+		if not (c.finished or c.wrecked):
+			all_out = false
+	if player.finished or player.wrecked or all_out:
 		_end_race()
 
 
 func _end_race() -> void:
 	state = State.DONE
+	hud.show_race_hud(false)
 	if player.best_lap > 0.0:
 		_save_record(player.best_lap)
+	if mode == "career":
+		_end_career_race()
+		return
 	var title: String
 	var body: String
 	var win := false
@@ -404,6 +508,7 @@ func _end_race() -> void:
 		title = "ÉPAVE"
 		body = "Votre châssis a cédé. Moins de gros atterrissages la prochaine fois !"
 	elif mode == "duel":
+		var rival: Car = cars[1]
 		win = rival.wrecked or not rival.finished
 		title = "VICTOIRE" if win else "DÉFAITE"
 		body = "Votre temps : %s   ·   meilleur tour %s" % [Hud.fmt(player.race_time), Hud.fmt(player.best_lap)]
@@ -414,6 +519,9 @@ func _end_race() -> void:
 		else:
 			var m := (player.total_progress() - rival.total_progress()) * track.ds
 			body += "\nAdversaire à %d m de l'arrivée." % int(m)
+	else:
+		title = "FIN DE SÉANCE"
+		body = "Meilleur tour %s" % Hud.fmt(player.best_lap)
 	body += "\nChâssis : %d %% de dégâts" % int(player.damage)
 	if autotest:
 		print("RESULTAT ", title, " | ", body.replace("\n", " | "))
@@ -422,9 +530,44 @@ func _end_race() -> void:
 	hud.show_results(true, title, body, win)
 
 
-func _car_collision(a: Car, b: Car) -> void:
-	if a.fallen or b.fallen:
-		bumping = false
+func _end_career_race() -> void:
+	var order: Array = []
+	var wrecked: Array = []
+	for c in Hud.race_order(cars):
+		order.append(car_id(c))
+		if c.wrecked:
+			wrecked.append(car_id(c))
+	if abandoned:
+		order.erase("player")
+		order.append("player")
+		if not ("player" in wrecked):
+			wrecked.append("player")
+	var best_id := ""
+	var best := INF
+	for c in cars:
+		if c.best_lap > 0.0 and c.best_lap < best:
+			best = c.best_lap
+			best_id = car_id(c)
+	var res := career.record_result(order, wrecked, best_id, player.damage)
+	if abandoned:
+		res.headline = "ABANDON"
+	if autotest:
+		print("COURSE %d (div %d) %s | %s | gains %d, budget %d, dégâts %d | %s" % [auto_done + 1, career.division if res.outcome != "promoted" else career.division + 1,
+			res.headline, " / ".join(PackedStringArray(res.lines)), res.earned, career.money, int(career.damage), res.season_msg])
+		_autotest_next_career_race()
+		return
+	career_ui.show_result(res)
+
+
+func car_id(c: Car) -> String:
+	return c.id
+
+
+func _car_collision(a: Car, b: Car, key: int) -> void:
+	var was: bool = bump_pairs.get(key, false)
+	# voitures arrêtées après l'arrivée ou juste replacées par la grue : traversables
+	if a.fallen or b.fallen or a.finished or b.finished or a.ghost_t > 0.0 or b.ghost_t > 0.0:
+		bump_pairs[key] = false
 		return
 	var sa := a.capsule()
 	var sb := b.capsule()
@@ -433,7 +576,7 @@ func _car_collision(a: Car, b: Car) -> void:
 	var dist := d.length()
 	var min_d := Car.COLL_R * 2.0
 	if dist >= min_d or dist < 1e-4:
-		bumping = false
+		bump_pairs[key] = false
 		return
 	var n := d / dist
 	var pen := min_d - dist
@@ -445,10 +588,10 @@ func _car_collision(a: Car, b: Car) -> void:
 	var f := maxf(0.0, 120000.0 * pen - 9000.0 * vrel)
 	a.add_force(n * f, pa)
 	b.add_force(-n * f, pb)
-	if not bumping and vrel < -6.0:
+	if not was and vrel < -6.0:
 		a._report((-vrel - 6.0) * 2.0)
 		b._report((-vrel - 6.0) * 2.0)
-	bumping = true
+	bump_pairs[key] = true
 
 
 static func _closest_seg_seg(p1: Vector3, q1: Vector3, p2: Vector3, q2: Vector3) -> Array:
@@ -477,7 +620,7 @@ static func _closest_seg_seg(p1: Vector3, q1: Vector3, p2: Vector3, q2: Vector3)
 # ================================================================ image par image
 
 func _process(dt: float) -> void:
-	if state == State.MENU:
+	if state == State.MENU or state == State.CAREER:
 		_menu_camera(dt)
 		if menu_shot != "":
 			menu_t += dt
@@ -492,15 +635,19 @@ func _process(dt: float) -> void:
 		var n := int(ceil(countdown))
 		if n != last_count and n > 0:
 			last_count = n
-			hud.message(str(n), track.def.name, 1.0)
+			var sub: String = track.def.name
+			if mode == "career":
+				sub = "Division %d  ·  %s  ·  %s" % [career.division, career.round_label(), track.def.name]
+			hud.message(str(n), sub, 1.0)
 		if countdown <= 0.0:
 			state = State.RACE
 			hud.message("PARTEZ !", "", 1.0)
-	for c in _cars():
+	for c in cars:
 		c.update_visual(dt)
 	_update_camera(dt)
-	hud.update_race(player, LAPS if mode == "duel" else 0, rival, dt)
-	if autotest:
+	if state != State.DONE:
+		hud.update_race(player, 0 if mode == "free" else LAPS, cars, dt)
+	if autotest and state != State.DONE:
 		_autotest_log(dt)
 
 
@@ -581,14 +728,14 @@ func _save_record(t: float) -> void:
 	cf.save(RECORDS_PATH)
 
 
-# ================================================================ test automatique
+# ================================================================ tests automatiques
 
 func _autotest_log(dt: float) -> void:
 	test_t += dt
 	if test_t >= test_next:
-		test_next += 10.0
+		test_next += 20.0
 		var line := "t=%3ds" % int(test_t)
-		for c in _cars():
+		for c in cars:
 			line += " | %s tours=%d prog=%d v=%dkm/h dmg=%d%s%s" % [c.display_name, c.laps_done, c.progress, int(c.vF * 3.6), int(c.damage),
 				" CHUTE" if c.fallen else "", " FINI" if c.finished else ""]
 		print(line)
@@ -602,3 +749,28 @@ func _autotest_log(dt: float) -> void:
 	if test_t > 600.0:
 		print("RESULTAT délai dépassé")
 		get_tree().quit()
+
+
+## Carrière automatique : le joueur est piloté par l'IA ; entre deux courses on répare
+## au-delà de 40 % de dégâts, puis on achète l'amélioration la moins chère.
+func _autotest_next_career_race() -> void:
+	auto_done += 1
+	if auto_done >= auto_career:
+		print("FIN carrière auto : division %d, saison %d, budget %d, améliorations %s" % [career.division, career.season, career.money, str(career.upgrades)])
+		Career.delete_save()
+		get_tree().quit()
+		return
+	career.emergency_patch()
+	if career.damage > 40.0:
+		career.repair(career.damage)
+		if career.damage > 40.0:
+			career.repair(25.0)
+	var cheapest := ""
+	for k in Career.UPGRADE_ORDER:
+		var p := career.next_price(k)
+		if p > 0 and p <= career.money - 600 and (cheapest == "" or p < career.next_price(cheapest)):
+			cheapest = k
+	if cheapest != "":
+		career.buy(cheapest)
+		print("  achat : %s niveau %d" % [Career.UPGRADES[cheapest].name, career.upgrades[cheapest]])
+	start_race.call_deferred(career.track_index(), "career")

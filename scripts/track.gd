@@ -25,6 +25,7 @@ var SL := PackedFloat32Array()
 var LAT := PackedFloat32Array()
 var gap := PackedByteArray()
 var vmax := PackedFloat32Array()
+var bumpzone := PackedByteArray()   # 1 dans les séries de bosses
 var gap_ranges: Array = []     # [[début, fin)] en indices
 
 # Résultat de la dernière requête (évite d'allouer un dictionnaire à chaque appel)
@@ -87,6 +88,7 @@ func _sample_centerline(ctrl: Array) -> void:
 	# (les Packed*Array sont des valeurs : on redimensionne chacun explicitement)
 	px.resize(N); pz.resize(N); tx.resize(N); tz.resize(N); rx.resize(N); rz.resize(N)
 	H.resize(N); SL.resize(N); LAT.resize(N); vmax.resize(N)
+	bumpzone.resize(N)
 	gap.resize(N)
 	var seg := 0
 	for i in N:
@@ -190,6 +192,7 @@ func _speed_profile(d: Dictionary) -> void:
 		for i in range(a0, a1):
 			var k := posmod(i, N)
 			vmax[k] = minf(vb, _curve_speed(k))
+			bumpzone[k] = 1
 	for _round in 2:
 		for i in range(N - 1, -1, -1):
 			var nxt := vmax[(i + 1) % N]

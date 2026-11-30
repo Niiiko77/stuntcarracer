@@ -8,6 +8,9 @@ signal resume_requested
 signal restart_requested
 signal menu_requested
 signal quit_requested
+signal career_continue_requested
+signal career_new_requested
+signal preview_requested(track_idx: int)
 
 const AMBER := Color("ffb43a")
 const RED := Color("ff5340")
@@ -32,6 +35,12 @@ var msg_sub: Label
 var msg_t := 0.0
 
 var menu: Control
+var career_box: VBoxContainer
+var continue_btn: Button
+var new_btn: Button
+var new_confirm := false
+var pause_restart: Button
+var pause_menu_btn: Button
 var menu_tracks: VBoxContainer
 var menu_desc: Label
 var diff_btn: Button
@@ -58,7 +67,7 @@ func _ready() -> void:
 
 # ---------------------------------------------------------------- briques
 
-func _panel(parent: Control) -> PanelContainer:
+static func _panel(parent: Control) -> PanelContainer:
 	var p := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = PANEL
@@ -73,7 +82,7 @@ func _panel(parent: Control) -> PanelContainer:
 	return p
 
 
-func _label(parent: Control, text: String, size := 16, color := INK) -> Label:
+static func _label(parent: Control, text: String, size := 16, color := INK) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", size)
@@ -82,7 +91,7 @@ func _label(parent: Control, text: String, size := 16, color := INK) -> Label:
 	return l
 
 
-func _bar(parent: Control, color: Color) -> ProgressBar:
+static func _bar(parent: Control, color: Color) -> ProgressBar:
 	var b := ProgressBar.new()
 	b.show_percentage = false
 	b.custom_minimum_size = Vector2(240, 12)
@@ -99,11 +108,11 @@ func _bar(parent: Control, color: Color) -> ProgressBar:
 	return b
 
 
-func _button(parent: Control, text: String) -> Button:
+static func _button(parent: Control, text: String) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.add_theme_font_size_override("font_size", 20)
-	b.custom_minimum_size = Vector2(320, 42)
+	b.custom_minimum_size = Vector2(320, 36)
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	parent.add_child(b)
 	return b
@@ -142,8 +151,8 @@ func _build_race_hud() -> void:
 	var pv := VBoxContainer.new()
 	pos_box.add_child(pv)
 	_label(pv, "POSITION", 12, DIM)
-	pos_lbl = _label(pv, "1re / 2", 30)
-	gap_lbl = _label(pv, "Adversaire 000 m derrière", 15, DIM)
+	pos_lbl = _label(pv, "1re / 3", 30)
+	gap_lbl = _label(pv, "Devant : Gaston Lebrun, 000 m", 15, DIM)
 	pos_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 16)
 	pos_box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 
@@ -200,7 +209,7 @@ static func fmt(t: float) -> String:
 	return "%d:%05.2f" % [m, t - m * 60.0]
 
 
-func update_race(car: Car, laps: int, opponent: Car, dt: float) -> void:
+func update_race(car: Car, laps: int, cars: Array, dt: float) -> void:
 	speed_lbl.text = str(roundi(absf(car.vF) * 3.6))
 	boost_bar.value = car.boost
 	dmg_bar.value = car.damage
@@ -209,19 +218,38 @@ func update_race(car: Car, laps: int, opponent: Car, dt: float) -> void:
 	time_lbl.text = fmt(car.lap_time)
 	last_lbl.text = "Dernier " + fmt(car.last_lap)
 	best_lbl.text = "Meilleur " + fmt(car.best_lap)
-	if opponent != null:
-		var diff := car.total_progress() - opponent.total_progress()
-		if opponent.finished and not car.finished:
-			diff = -1
-		pos_lbl.text = "1re / 2" if diff >= 0 else "2e / 2"
-		var meters := absi(diff) * car.track.ds
-		gap_lbl.text = ("Adversaire %d m derrière" if diff >= 0 else "Adversaire %d m devant") % int(meters)
-		if opponent.wrecked:
-			gap_lbl.text = "Adversaire en épave"
+	if cars.size() > 1:
+		var order := race_order(cars)
+		var rank := order.find(car)
+		pos_lbl.text = "%s / %d" % [ordinal(rank + 1), cars.size()]
+		if rank > 0:
+			var ahead: Car = order[rank - 1]
+			gap_lbl.text = "Devant : %s, %d m" % [ahead.display_name, int((ahead.total_progress() - car.total_progress()) * car.track.ds)]
+		elif order.size() > 1:
+			var behind: Car = order[1]
+			gap_lbl.text = "Derrière : %s, %d m" % [behind.display_name, int((car.total_progress() - behind.total_progress()) * car.track.ds)]
 	if msg_t > 0.0:
 		msg_t -= dt
 		if msg_t <= 0.0:
 			message("", "", 0.0)
+
+
+static func ordinal(n: int) -> String:
+	return "1re" if n == 1 else "%de" % n
+
+
+## Classement en course : arrivés (par temps), puis en course (par distance), puis épaves.
+static func race_order(cars: Array) -> Array:
+	var order := cars.duplicate()
+	order.sort_custom(func(a: Car, b: Car):
+		var ka := 2 if a.wrecked else (0 if a.finished else 1)
+		var kb := 2 if b.wrecked else (0 if b.finished else 1)
+		if ka != kb:
+			return ka < kb
+		if ka == 0:
+			return a.race_time < b.race_time
+		return a.total_progress() > b.total_progress())
+	return order
 
 
 # ---------------------------------------------------------------- menus
@@ -231,18 +259,34 @@ func _build_menu() -> void:
 	var center: Control = menu.get_child(0)
 	var p := _panel(center)
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 10)
+	v.add_theme_constant_override("separation", 6)
 	p.add_child(v)
-	_label(v, "HAUTE VOLTIGE", 56, AMBER)
-	_label(v, "Duels sur circuits suspendus", 18, DIM)
+	_label(v, "HAUTE VOLTIGE", 44, AMBER)
+	_label(v, "Courses sur circuits suspendus", 18, DIM)
 	v.add_child(HSeparator.new())
-	_label(v, "CIRCUITS", 12, DIM)
+	_label(v, "CARRIÈRE", 12, DIM)
+	career_box = VBoxContainer.new()
+	career_box.add_theme_constant_override("separation", 6)
+	v.add_child(career_box)
+	continue_btn = _button(career_box, "Continuer la carrière")
+	continue_btn.custom_minimum_size = Vector2(560, 36)
+	continue_btn.pressed.connect(func(): career_continue_requested.emit())
+	continue_btn.focus_entered.connect(func(): menu_desc.text = "Reprendre là où vous vous étiez arrêté.")
+	new_btn = _button(career_box, "Nouvelle carrière")
+	new_btn.custom_minimum_size = Vector2(560, 36)
+	new_btn.pressed.connect(_on_new_career)
+	new_btn.focus_entered.connect(func(): menu_desc.text = "Commencer en division 4 avec 1 500 € et une voiture d'origine.")
+	new_btn.focus_exited.connect(func():
+		new_confirm = false
+		new_btn.text = "Nouvelle carrière")
+	v.add_child(HSeparator.new())
+	_label(v, "COURSE RAPIDE", 12, DIM)
 	menu_tracks = VBoxContainer.new()
 	menu_tracks.add_theme_constant_override("separation", 6)
 	v.add_child(menu_tracks)
 	menu_desc = _label(v, "", 15, DIM)
 	menu_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	menu_desc.custom_minimum_size = Vector2(560, 60)
+	menu_desc.custom_minimum_size = Vector2(560, 42)
 	v.add_child(HSeparator.new())
 	diff_btn = _button(v, "")
 	diff_btn.pressed.connect(func():
@@ -270,22 +314,41 @@ func set_tracks(list: Array, recs: Dictionary) -> void:
 		row.add_theme_constant_override("separation", 8)
 		menu_tracks.add_child(row)
 		var b := _button(row, "%s   ·   record %s" % [d.name, rec])
-		b.custom_minimum_size = Vector2(420, 42)
+		b.custom_minimum_size = Vector2(420, 36)
 		b.pressed.connect(func(): start_requested.emit(idx, "duel"))
-		b.focus_entered.connect(func(): menu_desc.text = d.desc)
+		b.focus_entered.connect(func():
+			menu_desc.text = d.desc + "\nDuel contre l'ordinateur, 3 tours."
+			preview_requested.emit(idx))
 		var free := _button(row, "Essais")
-		free.custom_minimum_size = Vector2(130, 42)
+		free.custom_minimum_size = Vector2(130, 36)
 		free.tooltip_text = "Rouler seul, sans adversaire ni limite de tours"
 		free.pressed.connect(func(): start_requested.emit(idx, "free"))
-		free.focus_entered.connect(func(): menu_desc.text = d.desc + "\nEssais libres : seul en piste, tours illimités.")
+		free.focus_entered.connect(func():
+			menu_desc.text = d.desc + "\nEssais libres : seul en piste, tours illimités."
+			preview_requested.emit(idx))
 
 
-func show_menu(on: bool) -> void:
+func _on_new_career() -> void:
+	if continue_btn.visible and not new_confirm:
+		new_confirm = true
+		new_btn.text = "Confirmer : effacer la carrière en cours ?"
+		menu_desc.text = "Appuyez encore pour effacer la sauvegarde et repartir de zéro."
+		return
+	new_confirm = false
+	new_btn.text = "Nouvelle carrière"
+	career_new_requested.emit()
+
+
+## summary : texte du bouton « Continuer », vide s'il n'y a pas de sauvegarde.
+func show_menu(on: bool, summary := "") -> void:
 	menu.visible = on
 	if on:
+		continue_btn.visible = summary != ""
+		continue_btn.text = "Continuer la carrière   ·   " + summary
+		new_confirm = false
+		new_btn.text = "Nouvelle carrière"
 		await get_tree().process_frame
-		if menu_tracks.get_child_count() > 0:
-			(menu_tracks.get_child(0).get_child(0) as Button).grab_focus()
+		(continue_btn if continue_btn.visible else new_btn).grab_focus()
 
 
 func _build_pause() -> void:
@@ -297,14 +360,19 @@ func _build_pause() -> void:
 	_label(v, "PAUSE", 40, AMBER)
 	var r := _button(v, "Reprendre")
 	r.pressed.connect(func(): resume_requested.emit())
-	_button(v, "Recommencer la course").pressed.connect(func(): restart_requested.emit())
-	_button(v, "Retour au menu").pressed.connect(func(): menu_requested.emit())
+	pause_restart = _button(v, "Recommencer la course")
+	pause_restart.pressed.connect(func(): restart_requested.emit())
+	pause_menu_btn = _button(v, "Retour au menu")
+	pause_menu_btn.pressed.connect(func(): menu_requested.emit())
 	pause_menu.visible = false
 
 
-func show_pause(on: bool) -> void:
+## career : en carrière, pas de « recommencer » ; quitter la course compte comme un abandon.
+func show_pause(on: bool, career := false) -> void:
 	pause_menu.visible = on
 	if on:
+		pause_restart.visible = not career
+		pause_menu_btn.text = "Abandonner la course (0 point)" if career else "Retour au menu"
 		(pause_menu.get_child(0).get_child(0).get_child(0).get_child(1) as Button).grab_focus()
 
 

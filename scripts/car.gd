@@ -30,6 +30,14 @@ const COLL_HALF := 1.5     # demi-longueur de la capsule
 var track: Track
 var display_name := "Voiture"
 var is_player := false
+var id := ""
+
+# améliorations (1.0 / 0.0 = voiture d'origine)
+var power_mul := 1.0
+var tank_mul := 1.0
+var susp_bonus := 0.0
+var grip_mul := 1.0
+var damage_mul := 1.0
 
 # état physique
 var pos := Vector3()
@@ -68,6 +76,7 @@ var last_lap := -1.0
 var best_lap := -1.0
 var race_time := 0.0
 var track_u := 0.0
+var ghost_t := 0.0          # après une remise en piste : pas de collision avec les autres
 
 var wheel_loc: Array[Vector3] = [Vector3(-0.85, -0.1, -1.25), Vector3(0.85, -0.1, -1.25), Vector3(-0.85, -0.1, 1.3), Vector3(0.85, -0.1, 1.3)]
 var wheel_front: Array[bool] = [true, true, false, false]
@@ -99,6 +108,16 @@ var mix_rate := 22050.0
 var muted := false
 
 
+## Applique les niveaux d'amélioration (0 à 3) définis dans Career.UPGRADES.
+func apply_upgrades(levels: Dictionary) -> void:
+	var U := Career.UPGRADES
+	power_mul = U.engine.effect[int(levels.get("engine", 0))]
+	tank_mul = U.turbo.effect[int(levels.get("turbo", 0))]
+	susp_bonus = U.suspension.effect[int(levels.get("suspension", 0))]
+	grip_mul = U.tires.effect[int(levels.get("tires", 0))]
+	damage_mul = U.chassis.effect[int(levels.get("chassis", 0))]
+
+
 func setup(t: Track, color: Color, player: bool, name_: String) -> void:
 	track = t
 	is_player = player
@@ -122,6 +141,7 @@ func add_force(f: Vector3, p: Vector3) -> void:
 func _report(x: float) -> void:
 	if fallen or wrecked or x <= 0.0:
 		return
+	x *= damage_mul
 	damage = minf(100.0, damage + x)
 	hit.emit(x)
 	if damage >= 100.0:
@@ -162,9 +182,9 @@ func step(dt: float) -> void:
 	drive = drv
 	boosting = controllable and in_boost and drv > 0.0 and boost > 0.0 and not wrecked
 	if boosting:
-		boost = maxf(0.0, boost - BOOST_USE * dt)
-	var P := BOOST_P if boosting else ENGINE_P
-	var fdrive := drv * minf(MAXF * (1.25 if boosting else 1.0), P / maxf(absf(vF), 4.0))
+		boost = maxf(0.0, boost - BOOST_USE / tank_mul * dt)
+	var P := (BOOST_P if boosting else ENGINE_P) * power_mul
+	var fdrive := drv * minf(MAXF * sqrt(power_mul) * (1.25 if boosting else 1.0), P / maxf(absf(vF), 4.0))
 
 	var ground_count := 0
 	var impact := 0.0
@@ -184,8 +204,8 @@ func step(dt: float) -> void:
 			var lim := REST * 0.92
 			if comp > lim:
 				fs += K * 10.0 * (comp - lim)
-				if not w_bott[k] and cv > 4.5:
-					impact = maxf(impact, (cv - 4.5) * 4.0)
+				if not w_bott[k] and cv > 4.5 + susp_bonus:
+					impact = maxf(impact, (cv - 4.5 - susp_bonus) * 4.0)
 				w_bott[k] = true
 			else:
 				w_bott[k] = false
@@ -210,7 +230,7 @@ func step(dt: float) -> void:
 			if hold:
 				flong -= clampf(vl * 4000.0, -3500.0, 3500.0)
 			flong -= vl * 20.0
-			var mx := MU * load
+			var mx := MU * grip_mul * load
 			var tot := sqrt(flat * flat + flong * flong)
 			if tot > mx and tot > 0.0:
 				var s := mx / tot
@@ -242,8 +262,8 @@ func step(dt: float) -> void:
 			var f := n * fn
 			if vt > 1e-4:
 				f -= vt_vec * (ft / vt)
-			if not corner_hit[k] and vn < -4.5:
-				impact = maxf(impact, (-vn - 4.5) * 3.5)
+			if not corner_hit[k] and vn < -4.5 - susp_bonus * 0.5:
+				impact = maxf(impact, (-vn - 4.5 - susp_bonus * 0.5) * 3.5)
 			corner_hit[k] = true
 			F += f
 			T += (A - pos).cross(f)
@@ -288,6 +308,7 @@ func logic(dt: float, racing: bool) -> void:
 	if not fallen:
 		progress += delta
 
+	ghost_t = maxf(0.0, ghost_t - dt)
 	if racing and not finished and not wrecked:
 		lap_time += dt
 		race_time += dt
@@ -324,6 +345,7 @@ func logic(dt: float, racing: bool) -> void:
 func place_at(i: int, u: float, safe := true) -> void:
 	if safe:
 		i = track.safe_index(i)
+		ghost_t = 2.0
 	i = posmod(i, track.N)
 	pos = track.point(i, u) + Vector3(0, 1.1, 0)
 	q = Quaternion(Vector3.UP, track.heading(i))
