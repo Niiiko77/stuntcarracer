@@ -18,9 +18,9 @@ const PATCH_DAMAGE := 80.0         # réparation de fortune gratuite si on ne pe
 ## Indices dans TrackDefs.all(). À répartir sur 8 circuits quand ils existeront.
 const DIV_TRACKS := {
 	4: [3, 0, 1, 2],
-	3: [0, 3, 2, 1],
-	2: [1, 2, 3, 0],
-	1: [2, 1, 0, 3],
+	3: [0, 3, 2, 4],
+	2: [1, 4, 2, 0],
+	1: [4, 2, 1, 0],
 }
 const PRIZE_MULT := {4: 1.0, 3: 1.5, 2: 2.0, 1: 3.0}
 const RACE_PRIZE := [1200, 700, 300]

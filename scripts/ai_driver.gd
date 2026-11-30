@@ -55,12 +55,14 @@ func update(car: Car, others: Array, dt: float) -> void:
 	# poursuite pure vers un point devant sur la trajectoire
 	var ld := 6.0 + absf(v) * 0.45
 	var j := (i + int(ld / tr.ds)) % tr.N
-	var tgt := Vector2(tr.px[j] + tr.rx[j] * lane, tr.pz[j] + tr.rz[j] * lane)
+	if tr.loopzone[i] == 1 or tr.loopzone[j] == 1:
+		lane = 0.0                       # dans le looping : bien au centre
+	var tgt := tr.point(j, lane)
 	var fw := car.q * Vector3(0, 0, -1)
 	var rt := car.q * Vector3(1, 0, 0)
-	var d := tgt - Vector2(car.pos.x, car.pos.z)
-	var lx := d.dot(Vector2(rt.x, rt.z))
-	var lz := d.dot(Vector2(fw.x, fw.z))
+	var d := tgt - car.pos
+	var lx := d.dot(rt)
+	var lz := d.dot(fw)
 	var alpha := atan2(lx, lz)
 	var steer_angle := atan(2.0 * WHEELBASE * sin(alpha) / maxf(ld, 1.0))
 	var max_steer := 0.55 / (1.0 + absf(v) / 16.0)

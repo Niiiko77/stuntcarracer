@@ -4,6 +4,7 @@ extends Node3D
 ## indépendante, adhérence limitée (cercle de frottement), dégâts, turbo et grue de dépannage.
 
 signal hit(amount: float)
+signal fell
 
 const M := 1100.0
 const G := 9.81
@@ -24,6 +25,7 @@ const DRAG := 0.62
 const DOWNFORCE := 1.1
 const ANG_DAMP := 0.4
 const BOOST_USE := 18.0
+const MAX_HIT := 35.0        # dégâts maximum d'un seul choc
 const COLL_R := 0.95       # rayon de la capsule de collision voiture/voiture
 const COLL_HALF := 1.5     # demi-longueur de la capsule
 
@@ -195,7 +197,7 @@ func step(dt: float) -> void:
 		var upn := up.dot(n)
 		var t := 1e9
 		if upn > 0.25:
-			t = n.y * (A.y - track.q_y) / upn
+			t = track.q_d / upn
 		if t < REST + RAD and t > -0.4:
 			ground_count += 1
 			var comp := REST + RAD - t
@@ -250,7 +252,7 @@ func step(dt: float) -> void:
 	for k in corners.size():
 		var A: Vector3 = q * corners[k] + pos
 		track.contact(A, hint)
-		var pen := (track.q_y - A.y) * track.q_n.y
+		var pen := -track.q_d
 		if pen > 0.0 and pen < 1.5:
 			var n := track.q_n
 			var vp := vel + w.cross(A - pos)
@@ -272,7 +274,7 @@ func step(dt: float) -> void:
 
 	hit_cd = maxf(0.0, hit_cd - dt)
 	if impact > 0.0 and hit_cd <= 0.0:
-		_report(impact)
+		_report(minf(impact, MAX_HIT))
 		hit_cd = 0.3
 
 	var sp := vel.length()
@@ -294,10 +296,10 @@ func step(dt: float) -> void:
 
 ## Logique de course après chaque pas : progression, chute, voiture retournée.
 func logic(dt: float, racing: bool) -> void:
-	track.surf(pos.x, pos.z, hint)
-	if absf(track.q_u) > 40.0:
-		hint = track.nearest_global(pos.x, pos.z)
-		track.surf(pos.x, pos.z, hint)
+	track.surf(pos, hint)
+	if absf(track.q_u) > 40.0 or absf(track.q_d) > 60.0:
+		hint = track.nearest_global(pos)
+		track.surf(pos, hint)
 	var delta := track.q_i - hint
 	if delta > track.N / 2:
 		delta -= track.N
@@ -321,9 +323,10 @@ func logic(dt: float, racing: bool) -> void:
 			lap_time = 0.0
 			boost = minf(100.0, boost + 40.0)
 
-	if not fallen and not wrecked and pos.y < track.H[track.q_i] - 2.5:
+	if not fallen and not wrecked and track.q_d < -2.5:
 		fallen = true
 		fall_t = 0.0
+		fell.emit()
 	if fallen:
 		fall_t += dt
 		if fall_t > 1.8:

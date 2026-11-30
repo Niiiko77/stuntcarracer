@@ -2,10 +2,15 @@ class_name Track
 extends Node3D
 ## Circuit suspendu : échantillonnage de la ligne centrale, requêtes de surface pour la physique,
 ## profil de vitesse pour l'IA et génération du maillage.
+##
+## La piste est décrite par une ligne centrale en 3D et, en chaque point, un repère
+## (avant T, droite R, normale NR = R × T). Les requêtes de surface travaillent dans ce repère,
+## ce qui permet à la piste de se retourner complètement (looping).
 
 const THICK := 0.9          # épaisseur du tablier
 const SAMPLE := 0.8         # pas d'échantillonnage visé (m)
 const G := 9.81
+var LOOP_ENTRY_SPEED := 28.0     # m/s, vitesse d'entrée visée par l'IA (environ 100 km/h)
 var BUMP_SPEED := -1.0   # < 0 : calculée d'après la forme des bosses
 
 var def: Dictionary
@@ -26,12 +31,20 @@ var LAT := PackedFloat32Array()
 var gap := PackedByteArray()
 var vmax := PackedFloat32Array()
 var bumpzone := PackedByteArray()   # 1 dans les séries de bosses
+var loopzone := PackedByteArray()   # 1 dans un looping
 var gap_ranges: Array = []     # [[début, fin)] en indices
+var loop_ranges: Array = []    # [[début, fin)] en indices
+
+# repère 3D de chaque échantillon
+var C := PackedVector3Array()
+var T := PackedVector3Array()
+var R := PackedVector3Array()
+var NR := PackedVector3Array()
 
 # Résultat de la dernière requête (évite d'allouer un dictionnaire à chaque appel)
 var q_i := 0
 var q_u := 0.0
-var q_y := 0.0
+var q_d := 0.0              # distance signée au plan de la surface, le long de sa normale
 var q_n := Vector3.UP
 var q_on := false
 var q_track := false
@@ -42,8 +55,10 @@ func build(d: Dictionary) -> void:
 	half = d.half
 	_sample_centerline(d.ctrl)
 	_heights(d)
-	_banking()
+	_banking(d)
 	_speed_profile(d)
+	_insert_loops(d)
+	_frames()
 	_build_mesh()
 	_build_pillars()
 
@@ -159,7 +174,7 @@ func _heights(d: Dictionary) -> void:
 		SL[i] = (H[(i + 1) % N] - H[posmod(i - 1, N)]) / (2.0 * ds)
 
 
-func _banking() -> void:
+func _banking(d: Dictionary) -> void:
 	var lat := PackedFloat32Array()
 	lat.resize(N)
 	for i in N:
@@ -168,6 +183,12 @@ func _banking() -> void:
 		var k := ((tx[b] - tx[a]) * rx[i] + (tz[b] - tz[a]) * rz[i]) / (4.0 * ds)
 		lat[i] = -clampf(k * 9.0, -0.28, 0.28)
 	LAT = _smooth(_smooth(lat, 12), 12)
+	# pas de dévers à l'approche d'un looping
+	for L in d.get("loops", []):
+		var i0 := int(float(L[0]) * N)
+		for k in range(-160, 161):
+			var fade := clampf((absf(k) - 120.0) / 40.0, 0.0, 1.0)
+			LAT[posmod(i0 + k, N)] *= fade
 
 
 func _speed_profile(d: Dictionary) -> void:
@@ -211,6 +232,132 @@ func _curve_speed(i: int) -> float:
 	return minf(95.0, sqrt(1.3 * G * (1.0 + absf(LAT[i])) / maxf(k, 1e-4)))
 
 
+# ---------------------------------------------------------------- looping
+
+## Insère les loopings. Pour que la sortie passe à côté de l'entrée, la piste se décale
+## latéralement d'une largeur de piste : on arrive sur la gauche, on ressort sur la droite.
+func _insert_loops(d: Dictionary) -> void:
+	loopzone.resize(N)
+	loopzone.fill(0)
+	loop_ranges.clear()
+	var loops: Array = d.get("loops", [])
+	if loops.is_empty():
+		return
+	var w := 2.0 * half + 2.0
+	var ramp := int(90.0 / ds)
+	var offs := PackedFloat32Array()
+	offs.resize(N)
+	offs.fill(0.0)
+	var at := {}
+	for L in loops:
+		var i0 := int(float(L[0]) * N)
+		at[i0] = float(L[1])
+		offs[i0] = -w * 0.5
+		for k in range(1, ramp + 1):
+			var fade := 1.0 - smoothstep(0.0, 1.0, float(k) / ramp)
+			offs[posmod(i0 - k, N)] = -w * 0.5 * fade
+			offs[posmod(i0 + k, N)] = w * 0.5 * fade
+	for i in N:
+		px[i] += rx[i] * offs[i]
+		pz[i] += rz[i] * offs[i]
+	for i in N:
+		var a := posmod(i - 1, N)
+		var b := (i + 1) % N
+		# entre l'entrée (i0) et l'échantillon suivant, la piste saute d'une largeur sur le côté :
+		# on calcule la direction sans enjamber ce saut
+		if at.has(i):
+			b = i
+		elif at.has(posmod(i - 1, N)):
+			a = i
+		var t2 := Vector2(px[b] - px[a], pz[b] - pz[a]).normalized()
+		tx[i] = t2.x
+		tz[i] = t2.y
+		rx[i] = -t2.y
+		rz[i] = t2.x
+
+	# nouveaux tableaux avec les échantillons du looping intercalés
+	var n_px := PackedFloat32Array(); var n_pz := PackedFloat32Array(); var n_h := PackedFloat32Array()
+	var n_tx := PackedFloat32Array(); var n_tz := PackedFloat32Array(); var n_rx := PackedFloat32Array(); var n_rz := PackedFloat32Array()
+	var n_lat := PackedFloat32Array(); var n_sl := PackedFloat32Array(); var n_vmax := PackedFloat32Array()
+	var n_gap := PackedByteArray(); var n_bump := PackedByteArray(); var n_loop := PackedByteArray()
+	var remap := PackedInt32Array()
+	remap.resize(N)
+	for i in N:
+		remap[i] = n_px.size()
+		n_px.append(px[i]); n_pz.append(pz[i]); n_h.append(H[i])
+		n_tx.append(tx[i]); n_tz.append(tz[i]); n_rx.append(rx[i]); n_rz.append(rz[i])
+		n_lat.append(LAT[i]); n_sl.append(SL[i]); n_vmax.append(vmax[i])
+		n_gap.append(gap[i]); n_bump.append(bumpzone[i]); n_loop.append(0)
+		if at.has(i):
+			var shape := _loop_shape(at[i])
+			var p0 := Vector3(px[i], H[i], pz[i])
+			var th := Vector3(tx[i], 0.0, tz[i])
+			var rh := Vector3(rx[i], 0.0, rz[i])
+			var m := shape.size()
+			var start := n_px.size()
+			n_loop[n_loop.size() - 1] = 1
+			for k in range(1, m):
+				var sp: Vector2 = shape[k]
+				var q := p0 + th * sp.x + Vector3.UP * sp.y + rh * w * (float(k) / m)
+				n_px.append(q.x); n_pz.append(q.z); n_h.append(q.y)
+				n_tx.append(tx[i]); n_tz.append(tz[i]); n_rx.append(rx[i]); n_rz.append(rz[i])
+				n_lat.append(0.0); n_sl.append(0.0); n_vmax.append(60.0)
+				n_gap.append(0); n_bump.append(0); n_loop.append(1)
+			loop_ranges.append([start - 1, n_px.size()])
+	for g in gap_ranges:
+		g[0] = remap[posmod(int(g[0]), N)]
+		g[1] = remap[posmod(int(g[1]), N)]
+	px = n_px; pz = n_pz; H = n_h; tx = n_tx; tz = n_tz; rx = n_rx; rz = n_rz
+	LAT = n_lat; SL = n_sl; vmax = n_vmax; gap = n_gap; bumpzone = n_bump; loopzone = n_loop
+	N = px.size()
+	# l'IA arrive à vitesse fixe : assez pour passer le sommet, pas trop pour ne pas talonner
+	for L in loop_ranges:
+		for i in range(int(L[0]) - 160, int(L[0])):
+			vmax[posmod(i, N)] = LOOP_ENTRY_SPEED
+
+
+## Profil du looping en « goutte d'eau » (x vers l'avant, y vers le haut), un point tous les ds.
+## La courbure croît linéairement jusqu'au sommet (rayon top_radius) puis décroît : l'entrée est
+## douce et la boucle n'est serrée qu'en haut, là où la voiture va le moins vite.
+func _loop_shape(top_radius: float) -> Array:
+	var kmax := 1.0 / top_radius
+	var total := 4.0 * PI / kmax          # angle total = kmax * total / 2 = 2π
+	var m := int(round(total / ds))
+	var step := total / m
+	var pts: Array = [Vector2.ZERO]
+	var phi := 0.0
+	var p := Vector2.ZERO
+	for k in m:
+		var s_mid := (k + 0.5) * step
+		var kap := kmax * (1.0 - absf(2.0 * s_mid / total - 1.0))
+		var phi_mid := phi + kap * step * 0.5
+		p += Vector2(cos(phi_mid), sin(phi_mid)) * step
+		phi += kap * step
+		pts.append(p)
+	# petite correction pour que la sortie retombe exactement sur l'entrée
+	var drift: Vector2 = pts[m]
+	for k in pts.size():
+		pts[k] = (pts[k] as Vector2) - drift * (float(k) / m)
+	return pts
+
+
+func _frames() -> void:
+	C.resize(N); T.resize(N); R.resize(N); NR.resize(N)
+	for i in N:
+		C[i] = Vector3(px[i], H[i], pz[i])
+	for i in N:
+		var t3 := (C[(i + 1) % N] - C[posmod(i - 1, N)]).normalized()
+		var r3: Vector3
+		if loopzone[i] == 1:
+			r3 = Vector3(rx[i], 0.0, rz[i])
+		else:
+			r3 = Vector3(rx[i], LAT[i], rz[i])
+		r3 = (r3 - t3 * r3.dot(t3)).normalized()
+		T[i] = t3
+		R[i] = r3
+		NR[i] = r3.cross(t3)
+
+
 # ---------------------------------------------------------------- requêtes
 
 func _d2(i: int, x: float, z: float) -> float:
@@ -219,19 +366,19 @@ func _d2(i: int, x: float, z: float) -> float:
 	return dx * dx + dz * dz
 
 
-## Échantillon le plus proche en partant de l'indice `hint` (descente le long de la piste).
-func nearest(x: float, z: float, hint: int) -> int:
+## Échantillon le plus proche (en 3D) en partant de l'indice `hint` (descente le long de la piste).
+func nearest(p: Vector3, hint: int) -> int:
 	var i := posmod(hint, N)
-	var d := _d2(i, x, z)
+	var d := p.distance_squared_to(C[i])
 	for _guard in 600:
 		var a := (i + 1) % N
-		var da := _d2(a, x, z)
+		var da := p.distance_squared_to(C[a])
 		if da < d:
 			i = a
 			d = da
 			continue
 		var b := (i - 1 + N) % N
-		var db := _d2(b, x, z)
+		var db := p.distance_squared_to(C[b])
 		if db < d:
 			i = b
 			d = db
@@ -240,50 +387,49 @@ func nearest(x: float, z: float, hint: int) -> int:
 	return i
 
 
-func nearest_global(x: float, z: float) -> int:
+func nearest_global(p: Vector3) -> int:
 	var best := 0
 	var bd := INF
 	for i in N:
-		var d := _d2(i, x, z)
+		var d := p.distance_squared_to(C[i])
 		if d < bd:
 			bd = d
 			best = i
 	return best
 
 
-## Surface de la piste sous (x, z) : remplit q_i, q_u, q_y, q_n, q_on.
-func surf(x: float, z: float, hint: int) -> void:
-	var i := nearest(x, z, hint)
-	var dx := x - px[i]
-	var dz := z - pz[i]
-	var a := dx * tx[i] + dz * tz[i]
+## Surface de la piste au droit de p : remplit q_i, q_u, q_d, q_n, q_on.
+func surf(p: Vector3, hint: int) -> void:
+	var i := nearest(p, hint)
+	var ci := C[i]
+	var a := (p - ci).dot(T[i])
 	var j := (i + 1) % N if a >= 0.0 else (i - 1 + N) % N
-	var f := minf(1.0, absf(a) / ds)
-	var h := H[i] + (H[j] - H[i]) * f
-	var sl := SL[i] + (SL[j] - SL[i]) * f
-	var lat := LAT[i] + (LAT[j] - LAT[i]) * f
-	var u := dx * rx[i] + dz * rz[i]
+	var f := minf(1.0, absf(a) / maxf(ci.distance_to(C[j]), 1e-3))
+	var s0 := ci.lerp(C[j], f)
+	var rr := R[i].lerp(R[j], f).normalized()
+	var nn := NR[i].lerp(NR[j], f).normalized()
+	var dd := p - s0
 	q_i = i
-	q_u = u
-	q_y = h + u * lat
-	q_n = Vector3(-sl * tx[i] - lat * rx[i], 1.0, -sl * tz[i] - lat * rz[i]).normalized()
-	q_on = absf(u) <= half and gap[i if f < 0.5 else j] == 0
+	q_u = dd.dot(rr)
+	q_d = dd.dot(nn)
+	q_n = nn
+	q_on = absf(q_u) <= half and gap[i if f < 0.5 else j] == 0
 
 
 ## Surface de contact : le tablier si le point est dessus, sinon le sol.
 func contact(p: Vector3, hint: int) -> void:
-	surf(p.x, p.z, hint)
-	if q_on and p.y > q_y - 1.2:
+	surf(p, hint)
+	if q_on and q_d > -1.2:
 		q_track = true
 		return
-	q_y = 0.0
+	q_d = p.y
 	q_n = Vector3.UP
 	q_track = false
 
 
 func point(i: int, u: float, down := 0.0) -> Vector3:
 	i = posmod(i, N)
-	return Vector3(px[i] + rx[i] * u, H[i] + LAT[i] * u - down, pz[i] + rz[i] * u)
+	return C[i] + R[i] * u - NR[i] * down
 
 
 func heading(i: int) -> float:
@@ -294,6 +440,10 @@ func heading(i: int) -> float:
 ## Indice sûr pour replacer une voiture (jamais sur le tremplin ni au-dessus du vide).
 func safe_index(i: int) -> int:
 	i = posmod(i, N)
+	for L in loop_ranges:
+		var rel := posmod(i - int(L[0]), N)
+		if rel < int(L[1]) - int(L[0]) + 10 or rel > N - 70:
+			return posmod(int(L[0]) - 170, N)
 	for g in gap_ranges:
 		var rel := posmod(i - int(g[0]), N)
 		if rel < int(g[1]) - int(g[0]) + 6 or rel > N - 60:
@@ -365,7 +515,7 @@ func _build_mesh() -> void:
 func _build_pillars() -> void:
 	var list: Array[Vector3] = []
 	for i in range(0, N, 14):
-		if gap[i] == 1 or gap[(i + 4) % N] == 1 or gap[posmod(i - 4, N)] == 1:
+		if gap[i] == 1 or gap[(i + 4) % N] == 1 or gap[posmod(i - 4, N)] == 1 or loopzone[i] == 1:
 			continue
 		for s in [-1.0, 1.0]:
 			var p := point(i, s * (half - 1.2), THICK)
@@ -375,7 +525,7 @@ func _build_pillars() -> void:
 				var di := absi(k - i)
 				if mini(di, N - di) < 60:
 					continue
-				if _d2(k, p.x, p.z) < pow(half + 1.5, 2.0):
+				if H[k] < p.y and _d2(k, p.x, p.z) < pow(half + 1.5, 2.0):
 					blocked = true
 					break
 			if not blocked:

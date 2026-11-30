@@ -52,8 +52,9 @@ Les réglages (adversaires, prix, effets des améliorations, circuits de chaque 
 - **Le Grand Huit** : huit couché avec un pont, saut en descente juste après le pont.
 - **Les Montagnes Russes** : piste étroite, fortes pentes, saut en marche descendante.
 - **Le Belvédère** : le circuit des débutants, large et doux, avec un petit saut.
+- **La Boucle** : un looping en goutte d'eau de 22 m de haut sur la ligne droite. Il faut arriver entre 95 et 115 km/h environ et rester sur l'accélérateur ; trop lent, on décroche, trop vite, on talonne.
 
-Pour ajouter un circuit, il suffit d'ajouter une fonction dans `scripts/track_defs.gd` et de la référencer dans `all()`.
+Pour ajouter un circuit, il suffit d'ajouter une fonction dans `scripts/track_defs.gd` et de la référencer dans `all()`. Un looping s'ajoute avec la clé `loops` (position dans le tour, rayon au sommet), sur une ligne droite plate d'au moins 150 m de part et d'autre.
 
 ## Organisation du code
 
@@ -78,7 +79,7 @@ Une course entre deux IA, sans affichage :
 godot --headless --path . --fixed-fps 240 -- --autotest --track=0
 ```
 
-`--track` vaut 0 à 3. Le terminal affiche les chocs, les chutes et le résultat.
+`--track` vaut 0 à 4. Le terminal affiche les chocs, les chutes et le résultat.
 
 Une carrière jouée automatiquement (le joueur est piloté par l'ordinateur), sur une sauvegarde de test séparée :
 

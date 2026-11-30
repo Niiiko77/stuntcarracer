@@ -6,10 +6,12 @@ extends RefCounted
 ## bumps  : [début, fin, nombre de bosses, amplitude en m]
 ## gaps   : [début, fin] en fraction du tour : trous à franchir en sautant
 ## half   : demi-largeur de la piste
+## loops  : [position en fraction du tour, rayon en m] : loopings, à placer sur une ligne droite
+##          plate (environ 150 m de plat avant et après)
 
 
 static func all() -> Array:
-	return [tremplin(), grand_huit(), montagnes(), belvedere()]
+	return [tremplin(), grand_huit(), montagnes(), belvedere(), la_boucle()]
 
 
 static func tremplin() -> Dictionary:
@@ -89,5 +91,25 @@ static func belvedere() -> Dictionary:
 			"sky_top": Color("4f86c6"), "sky_hor": Color("e8dcc0"), "fog": Color("dcd3bd"),
 			"ground_a": Color("7c9a4e"), "ground_b": Color("6d8945"), "sun": Color("fff6e6"),
 			"sun_dir": Vector3(-0.3, 1.0, -0.6), "rock": Color("a09684"),
+		},
+	}
+
+
+static func la_boucle() -> Dictionary:
+	return {
+		"name": "La Boucle",
+		"desc": "Un looping au milieu de la ligne droite : arrivez entre 95 et 115 km/h. Trop lent, on retombe ; trop vite, on talonne. Ensuite, un saut et des collines.",
+		"half": 5.0,
+		"ctrl": [Vector2(0, -250), Vector2(0, 150), Vector2(50, 240), Vector2(150, 250), Vector2(230, 180), Vector2(240, 60),
+			Vector2(200, -60), Vector2(220, -180), Vector2(160, -280), Vector2(60, -300)],
+		"keys": [[0.0, 8.0], [0.27, 8.0], [0.35, 14.0], [0.45, 10.0], [0.57, 14.0], [0.615, 16.5], [0.628, 13.5],
+			[0.7, 10.0], [0.92, 8.0], [1.0, 8.0]],
+		"bumps": [[0.75, 0.85, 4, 1.4]],
+		"gaps": [[0.615, 0.628]],
+		"loops": [[0.15, 7.0]],
+		"env": {
+			"sky_top": Color("24507e"), "sky_hor": Color("9fc4c9"), "fog": Color("a9c3c4"),
+			"ground_a": Color("5f7f4a"), "ground_b": Color("537043"), "sun": Color("f4f0e0"),
+			"sun_dir": Vector3(0.5, 1.0, 0.4), "rock": Color("7d8578"),
 		},
 	}

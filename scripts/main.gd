@@ -30,6 +30,7 @@ var countdown := 0.0
 var last_count := -1
 var cam_mode := 0
 var cam_heading := Vector3(0, 0, -1)
+var cam_up := Vector3.UP
 var cam_snap := true
 var muted := false
 var records := {}
@@ -46,6 +47,7 @@ var auto_done := 0
 var test_t := 0.0
 var test_next := 0.0
 var test_bump := -1.0
+var test_loop := -1.0
 var test_shots: Array[float] = []
 var test_out := ""
 var menu_shot := ""
@@ -90,6 +92,8 @@ func _ready() -> void:
 			cam_mode = int(a.substr(6))
 		elif a.begins_with("--bump="):
 			test_bump = float(a.substr(7))
+		elif a.begins_with("--loopspeed="):
+			test_loop = float(a.substr(12))
 		elif a.begins_with("--autocareer="):
 			auto_career = int(a.substr(13))
 	var screen := ""
@@ -259,6 +263,8 @@ func _build_world(idx: int) -> void:
 	track = Track.new()
 	if test_bump > 0.0:
 		track.BUMP_SPEED = test_bump
+	if test_loop > 0.0:
+		track.LOOP_ENTRY_SPEED = test_loop
 	world.add_child(track)
 	track.build(d)
 	var cx := 0.0
@@ -334,6 +340,7 @@ func _make_car(color: Color, is_player: bool, name_: String, id := "") -> Car:
 		c.hit.connect(_on_player_hit)
 	if autotest:
 		c.hit.connect(func(x: float): print("  choc %s %.1f à %.3f du tour, %d km/h" % [c.display_name, x, float(c.hint) / track.N, int(c.vF * 3.6)]))
+		c.fell.connect(func(): print("  chute %s à l'indice %d (%.3f du tour), %d km/h, boucle=%d" % [c.display_name, c.hint, float(c.hint) / track.N, int(c.vF * 3.6), track.loopzone[c.hint]]))
 	cars.append(c)
 	return c
 
@@ -454,8 +461,6 @@ func _physics_process(dt: float) -> void:
 	for c in cars:
 		c.step(dt)
 		c.logic(dt, racing)
-	if racing:
-		_race_events()
 
 
 func _race_events() -> void:
@@ -468,10 +473,6 @@ func _race_events() -> void:
 			var rec := player.best_lap == player.last_lap
 			hud.message("RECORD DU TOUR" if rec else "TOUR %d" % player.laps_done, Hud.fmt(player.last_lap) + "  ·  turbo +40", 2.2)
 			_save_record(player.last_lap)
-	if autotest:
-		for c in cars:
-			if c.fallen and c.fall_t == 0.0:
-				print("  chute %s à %.3f du tour, %d km/h" % [c.display_name, float(c.hint) / track.N, int(c.vF * 3.6)])
 	if player.fallen and not prev_fallen:
 		hud.message("SORTIE DE PISTE", "La grue vous remet en piste…", 1.8)
 	prev_fallen = player.fallen
@@ -659,15 +660,21 @@ func _update_camera(dt: float) -> void:
 		camera.global_transform = Transform3D(Basis(c.q), c.pos + c.q * COCKPIT)
 	else:
 		camera.fov = 68.0
-		var hf := Vector3(fw.x, 0, fw.z)
+		# dans un looping, la caméra suit le repère de la voiture (elle passe à l'envers avec elle)
+		var in_loop := track.loopzone[c.hint] == 1 and not c.fallen
+		var target_up := (c.q * Vector3.UP) if in_loop else Vector3.UP
+		cam_up = target_up if cam_snap else cam_up.lerp(target_up, 1.0 - exp(-dt * 5.0)).normalized()
+		var hf := fw if in_loop else Vector3(fw.x, 0, fw.z)
 		if hf.length_squared() > 0.05 and not c.fallen:
 			cam_heading = cam_heading.lerp(hf.normalized(), 1.0 if cam_snap else 1.0 - exp(-dt * 4.0)).normalized()
-		var desired := c.pos - cam_heading * 8.5 + Vector3(0, 3.2, 0)
+		var desired := c.pos - cam_heading * 8.5 + cam_up * 3.2
 		if cam_snap:
 			camera.global_position = desired
 		else:
 			camera.global_position = camera.global_position.lerp(desired, 1.0 - exp(-dt * 7.0))
-		camera.look_at(c.pos + cam_heading * 5.0 + Vector3(0, 0.8, 0), Vector3.UP)
+		var look := c.pos + cam_heading * 5.0 + cam_up * 0.8
+		if not camera.global_position.is_equal_approx(look):
+			camera.look_at(look, cam_up)
 	cam_snap = false
 
 
