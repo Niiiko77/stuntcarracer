@@ -24,8 +24,8 @@ var pos_lbl: Label
 var gap_lbl: Label
 var dash: Control
 var speed_lbl: Label
-var boost_bar: ProgressBar
-var dmg_bar: ProgressBar
+var boost_seg: UiKit.SegBar
+var dmg_seg: UiKit.SegBar
 var msg_big: Label
 var msg_sub: Label
 var msg_t := 0.0
@@ -115,6 +115,16 @@ func _focus_first(box: Control) -> void:
 
 # ================================================================ course
 
+## Texte de course détouré en noir : lisible sur le ciel comme sur la piste, sans cadre.
+func _hud_label(parent: Control, text: String, size: int, color: Color, bold := false) -> Label:
+	var l := UiKit.label(parent, text, size, color, bold)
+	l.add_theme_color_override("font_outline_color", UiKit.DARK)
+	l.add_theme_constant_override("outline_size", 3 if size >= 16 else 2)
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.5))
+	l.add_theme_constant_override("shadow_offset_y", 1)
+	return l
+
+
 func _build_race_hud() -> void:
 	race_root = Control.new()
 	race_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -122,42 +132,55 @@ func _build_race_hud() -> void:
 	add_child(race_root)
 	race_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	race_box = UiKit.panel(race_root, Color(0.05, 0.055, 0.08, 0.75), 4)
-	var v := _vbox(race_box, 1)
-	lap_lbl = UiKit.label(v, "TOUR 1 / 3", 8, UiKit.DIM)
-	time_lbl = UiKit.label(v, "0:00.00", 16, UiKit.AMBER, true)
-	best_lbl = UiKit.label(v, "MEILLEUR -:--.--", 8, UiKit.DIM)
-	race_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 4)
+	# en haut à gauche : tour et chronos
+	race_box = VBoxContainer.new()
+	race_box.add_theme_constant_override("separation", 0)
+	race_root.add_child(race_box)
+	lap_lbl = _hud_label(race_box, "TOUR 1 / 3", 8, UiKit.WHITE, true)
+	time_lbl = _hud_label(race_box, "0:00.00", 16, UiKit.AMBER, true)
+	best_lbl = _hud_label(race_box, "MEILLEUR -:--.--", 8, UiKit.INK)
+	race_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 6)
 
-	pos_box = UiKit.panel(race_root, Color(0.05, 0.055, 0.08, 0.75), 4)
-	var pv := _vbox(pos_box, 1)
-	pos_lbl = UiKit.label(pv, "1re / 3", 16, UiKit.WHITE, true)
+	# en haut à droite : position
+	pos_box = VBoxContainer.new()
+	pos_box.add_theme_constant_override("separation", 0)
+	race_root.add_child(pos_box)
+	pos_lbl = _hud_label(pos_box, "1re / 3", 24, UiKit.WHITE, true)
 	pos_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	gap_lbl = UiKit.label(pv, "DEVANT : PERSONNE", 8, UiKit.DIM)
+	gap_lbl = _hud_label(pos_box, "DEVANT : PERSONNE", 8, UiKit.INK)
 	gap_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	pos_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 4)
+	pos_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 6)
 	pos_box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 
-	dash = UiKit.panel(race_root, Color(0.05, 0.055, 0.08, 0.75), 4)
-	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 10)
-	dash.add_child(h)
-	speed_lbl = UiKit.label(h, "0", 16, UiKit.WHITE, true)
-	speed_lbl.custom_minimum_size = Vector2(36, 0)
+	# en bas au centre : vitesse en gros chiffres, jauges segmentées
+	dash = HBoxContainer.new()
+	dash.add_theme_constant_override("separation", 6)
+	race_root.add_child(dash)
+	var sp := VBoxContainer.new()
+	sp.add_theme_constant_override("separation", -2)
+	dash.add_child(sp)
+	speed_lbl = _hud_label(sp, "0", 24, UiKit.WHITE, true)
+	speed_lbl.custom_minimum_size = Vector2(54, 0)
 	speed_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	UiKit.label(h, "KM/H", 8, UiKit.DIM).size_flags_vertical = Control.SIZE_SHRINK_END
+	var unit := _hud_label(sp, "KM/H", 8, UiKit.INK)
+	unit.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	var g := GridContainer.new()
 	g.columns = 2
 	g.add_theme_constant_override("h_separation", 4)
-	g.add_theme_constant_override("v_separation", 2)
-	h.add_child(g)
-	UiKit.label(g, "TURBO", 8, UiKit.DIM)
-	boost_bar = UiKit.bar(g, UiKit.AMBER)
-	boost_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	UiKit.label(g, "CHÂSSIS", 8, UiKit.DIM)
-	dmg_bar = UiKit.bar(g, UiKit.RED)
-	dmg_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	dash.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 4)
+	g.add_theme_constant_override("v_separation", 3)
+	g.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	dash.add_child(g)
+	_hud_label(g, "TURBO", 8, UiKit.AMBER, true)
+	boost_seg = UiKit.SegBar.new()
+	boost_seg.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	g.add_child(boost_seg)
+	_hud_label(g, "CHÂSSIS", 8, UiKit.GREEN, true).name = "ChassisLbl"
+	dmg_seg = UiKit.SegBar.new()
+	dmg_seg.color_full = Color("8ccf5a")
+	dmg_seg.color_low = Color("e0492f")
+	dmg_seg.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	g.add_child(dmg_seg)
+	dash.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 5)
 	dash.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	dash.grow_vertical = Control.GROW_DIRECTION_BEGIN
 
@@ -189,8 +212,8 @@ func message(big: String, sub := "", dur := 2.0) -> void:
 
 func update_race(car: Car, laps: int, cars: Array, dt: float) -> void:
 	speed_lbl.text = str(roundi(absf(car.vF) * 3.6))
-	boost_bar.value = car.boost
-	dmg_bar.value = car.damage
+	boost_seg.set_value(car.boost)
+	dmg_seg.set_value(100.0 - car.damage)   # la jauge du châssis se vide avec les dégâts
 	var lap_now := mini(car.laps_done + 1, laps) if laps > 0 else car.laps_done + 1
 	lap_lbl.text = ("TOUR %d / %d" % [lap_now, laps]) if laps > 0 else "TOUR %d" % lap_now
 	time_lbl.text = fmt(car.lap_time)
@@ -199,6 +222,7 @@ func update_race(car: Car, laps: int, cars: Array, dt: float) -> void:
 		var order := race_order(cars)
 		var rank := order.find(car)
 		pos_lbl.text = "%s / %d" % [ordinal(rank + 1), cars.size()]
+		pos_lbl.add_theme_color_override("font_color", UiKit.AMBER if rank == 0 else UiKit.WHITE)
 		if rank > 0:
 			var ahead: Car = order[rank - 1]
 			gap_lbl.text = "DEVANT : %s  %d M" % [ahead.display_name, int((ahead.total_progress() - car.total_progress()) * car.track.ds)]

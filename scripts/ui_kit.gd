@@ -284,3 +284,34 @@ void fragment() {
 	layer.add_child(rect)
 	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	return layer
+
+
+## Jauge segmentée façon diodes : 12 segments séparés, contour sombre.
+class SegBar extends Control:
+	var value := 100.0
+	var segments := 12
+	var color_full := Color("ffc23a")
+	var color_low := Color("ffc23a")
+	var color_off := Color(0.05, 0.055, 0.08, 0.7)
+
+	func _init(w := 72, h := 6) -> void:
+		custom_minimum_size = Vector2(w, h)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func set_value(v: float) -> void:
+		if not is_equal_approx(v, value):
+			value = v
+			queue_redraw()
+
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		var seg_w := floorf((w - (segments - 1)) / segments)
+		var lit := int(ceil(value / 100.0 * segments - 0.001))
+		var col := color_full.lerp(color_low, 1.0 - value / 100.0)
+		for k in segments:
+			var r := Rect2(k * (seg_w + 1), 0, seg_w, h)
+			draw_rect(r.grow(1), Color("0d0e14"))
+			draw_rect(r, col if k < lit else color_off)
+			if k < lit:
+				draw_rect(Rect2(r.position, Vector2(seg_w, 1)), col.lightened(0.4))

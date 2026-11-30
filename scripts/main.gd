@@ -7,7 +7,7 @@ enum State { INTRO, MENU, CAREER, PRESENT, COUNTDOWN, RACE, DONE }
 const LAPS := 3
 const SKILLS := [0.84, 0.92, 0.985]
 const RECORDS_PATH := "user://records.cfg"
-const COCKPIT := Vector3(0, 1.12, 0.38)
+const COCKPIT := Vector3(-0.32, 0.44, 0.3)   # place du conducteur, à gauche
 const PLAYER_COLOR := Color("2f7de1")
 
 var hud: Hud
@@ -907,7 +907,7 @@ func _intro_title_scene() -> void:
 	track_idx = 0
 	_build_world(0)
 	var g: Array = track.gap_ranges[0]
-	intro_path = [int(g[0]) - 120, int(g[1]) + 21, int(g[1]) + 30]
+	intro_path = [int(g[0]) - 120, int(g[1]) + 24, int(g[1]) + 31]
 	var a := _make_car(PLAYER_COLOR, false, "A")
 	var b := _make_car(Color("d8432f"), false, "B")
 	for c in [a, b]:
@@ -932,21 +932,21 @@ func _intro_process(dt: float) -> void:
 	# caméra au ras de la piste, juste après le saut, tournée vers le tremplin
 	var ic: int = intro_path[2]
 	var cam_pos := track.point(ic, 0.0) + track.NR[ic] * 1.0
-	camera.fov = 74.0
+	camera.fov = 58.0
 	camera.global_position = cam_pos
 	camera.look_at(track.point(int(intro_path[0]) + 40, 0.0) + Vector3(0, 9.0, 0), Vector3.UP)
 	# les deux buggies sautent vers l'écran et ralentissent jusqu'à s'y figer
-	var lanes := [-1.7, 1.9]
+	var lanes := [-1.25, 1.45]
 	var delays := [0.0, 0.22]
 	for k in cars.size():
 		var c: Car = cars[k]
 		var p := clampf((intro_t - delays[k]) / 2.3, 0.0, 1.0)
 		var e := 1.0 - pow(1.0 - p, 3.0)
-		var fi := lerpf(float(intro_path[0]), float(intro_path[1]) - k * 4.0, e)
+		var fi := lerpf(float(intro_path[0]), float(intro_path[1]) - k * 3.0, e)
 		var i := int(fi)
 		var lift_t := smoothstep(float(intro_path[1]) - 70.0, float(intro_path[1]), fi)
 		var bob := sin(intro_t * 3.0 + k) * 0.08 * p
-		c.pos = track.point(i, lanes[k]) + track.NR[i] * (0.9 + lift_t * 1.1 + bob)
+		c.pos = track.point(i, lanes[k]) + track.NR[i] * (0.9 + lift_t * 0.75 + bob)
 		var basis := Basis(track.R[i], track.NR[i], -track.T[i])
 		basis = basis * Basis(Vector3.RIGHT, 0.22 * lift_t) * Basis(Vector3.BACK, (0.12 if k == 0 else -0.12) * lift_t)
 		c.q = basis.get_rotation_quaternion()

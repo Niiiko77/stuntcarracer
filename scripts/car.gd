@@ -126,7 +126,7 @@ func setup(t: Track, color: Color, player: bool, name_: String) -> void:
 	display_name = name_
 	for sx in [-0.95, 0.95]:
 		for sy in [-0.25, 0.65]:
-			for sz in [-1.9, 1.9]:
+			for sz in [-2.15, 2.1]:
 				corners.append(Vector3(sx, sy, sz))
 				corner_hit.append(false)
 	_build_visual(color)
@@ -424,69 +424,139 @@ func _cyl(parent: Node3D, r_top: float, r_bot: float, h: float, mat: Material, p
 	return mi
 
 
-func _build_visual(color: Color) -> void:
-	var paint := _mat(color)
-	var dark := _mat(Color("1b1e24"))
-	var white := _mat(Color("f1f1f1"))
-	var metal := _mat(Color("4a4e57"))
-	var chrome := _mat(Color("d9dde3"), true)
-	var red_cover := _mat(Color("c8322a"), true)
-	var pipe := _mat(Color("9a8f86"), true)
-	var cage := _mat(Color("23262d"))
+## Triangle orienté vers l'extérieur (Godot : faces avant dans le sens horaire).
+func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, center: Vector3) -> void:
+	var outv := (a + b + c) / 3.0 - center
+	if (b - a).cross(c - a).dot(outv) > 0.0:
+		var t := b
+		b = c
+		c = t
+	var n := -(b - a).cross(c - a).normalized()
+	for v in [a, b, c]:
+		st.set_normal(n)
+		st.add_vertex(v)
 
-	# carrosserie
-	_box(self, Vector3(1.7, 0.5, 3.8), paint, Vector3.ZERO)
-	_box(self, Vector3(1.5, 0.25, 0.6), paint, Vector3(0, -0.05, -2.1))
-	_box(self, Vector3(0.35, 0.02, 1.5), white, Vector3(0, 0.26, 1.15))
-	_box(self, Vector3(1.8, 0.06, 0.45), dark, Vector3(0, 0.62, 1.8))
+
+## Prisme : un profil latéral convexe (z, y) extrudé sur la largeur 2 × hw.
+func _prism(parent: Node3D, prof: Array, hw: float, mat: Material, x0 := 0.0) -> MeshInstance3D:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var c2 := Vector2.ZERO
+	for p in prof:
+		c2 += p
+	c2 /= prof.size()
+	var center := Vector3(x0, c2.y, c2.x)
+	var n := prof.size()
+	var P := func(k: int, side: float) -> Vector3:
+		var q: Vector2 = prof[posmod(k, n)]
+		return Vector3(x0 + side * hw, q.y, q.x)
+	for side in [-1.0, 1.0]:
+		for k in range(1, n - 1):
+			_tri(st, P.call(0, side), P.call(k, side), P.call(k + 1, side), center)
+	for k in n:
+		var a: Vector3 = P.call(k, -1.0)
+		var b: Vector3 = P.call(k + 1, -1.0)
+		var c: Vector3 = P.call(k + 1, 1.0)
+		var d: Vector3 = P.call(k, 1.0)
+		_tri(st, a, b, c, center)
+		_tri(st, a, c, d, center)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+
+## Muscle car des années 70 : long capot, ligne fastback, chromes, et un gros compresseur
+## qui sort du capot. L'avant est vers -z.
+func _build_visual(color: Color) -> void:
+	var paint := _mat(color, true)
+	paint.metallic = 0.35
+	paint.roughness = 0.3
+	var dark := _mat(Color("1b1e24"))
+	var black := _mat(Color("0d0e14"))
+	var glass := _mat(Color("2b3d52"), true)
+	var chrome := _mat(Color("d9dde3"), true)
+	var metal := _mat(Color("4a4f5c"))
+	var lens := _mat(Color("fff6d8"))
+	lens.emission_enabled = true
+	lens.emission = Color("fff0b0")
+	lens.emission_energy_multiplier = 0.6
+	var red_lens := _mat(Color("c8322a"))
+	var trim := _mat(Color("23262d"))
+
+	# caisse : nez en coin, capot, coffre court
+	_prism(self, [Vector2(-2.25, -0.36), Vector2(-2.25, 0.06), Vector2(-2.08, 0.19), Vector2(-0.45, 0.23),
+		Vector2(1.95, 0.24), Vector2(2.22, 0.13), Vector2(2.22, -0.36)], 0.93, paint)
+	# pavillon et vitres (fastback), puis toit peint
+	_prism(self, [Vector2(-0.45, 0.22), Vector2(0.05, 0.62), Vector2(0.62, 0.62), Vector2(1.6, 0.25), Vector2(1.6, 0.22)], 0.74, glass)
+	_prism(self, [Vector2(0.03, 0.6), Vector2(0.06, 0.64), Vector2(0.62, 0.64), Vector2(0.66, 0.6)], 0.75, paint)
+	# bas de caisse sombre entre les roues
+	_box(self, Vector3(1.84, 0.1, 1.6), trim, Vector3(0, -0.4, 0.02))
+	# avant : calandre, phares ronds, pare-chocs
+	_box(self, Vector3(1.0, 0.2, 0.04), black, Vector3(0, -0.06, -2.26))
+	for k in 3:
+		_box(self, Vector3(0.98, 0.015, 0.05), chrome, Vector3(0, -0.13 + k * 0.07, -2.27))
 	for s in [-1.0, 1.0]:
-		_box(self, Vector3(0.06, 0.37, 0.2), dark, Vector3(0.7 * s, 0.42, 1.8))
-	_box(self, Vector3(1.2, 0.5, 0.12), dark, Vector3(0, 0.5, 0.75))
-	_box(self, Vector3(1.3, 0.14, 0.32), dark, Vector3(0, 0.55, -0.42))
-	# arceau
+		var ring := _cyl(self, 0.12, 0.12, 0.05, chrome, Vector3(0.68 * s, -0.05, -2.25), 12)
+		ring.rotation.x = PI / 2.0
+		var l := _cyl(self, 0.09, 0.09, 0.06, lens, Vector3(0.68 * s, -0.05, -2.26), 12)
+		l.rotation.x = PI / 2.0
+	_box(self, Vector3(1.96, 0.08, 0.12), chrome, Vector3(0, -0.27, -2.3))
+	# arrière : feux, pare-chocs, petit becquet
 	for s in [-1.0, 1.0]:
-		_rod(self, Vector3(0.7 * s, 0.25, -0.38), Vector3(0.66 * s, 1.32, -0.3), 0.03, cage)
-		_rod(self, Vector3(0.7 * s, 0.25, 0.65), Vector3(0.66 * s, 1.32, 0.6), 0.045, cage)
-		_rod(self, Vector3(0.66 * s, 1.32, -0.3), Vector3(0.66 * s, 1.32, 0.6), 0.03, cage)
-	_rod(self, Vector3(-0.66, 1.32, -0.3), Vector3(0.66, 1.32, -0.3), 0.03, cage)
-	_rod(self, Vector3(-0.66, 1.32, 0.6), Vector3(0.66, 1.32, 0.6), 0.045, cage)
-	_rod(self, Vector3(-0.66, 1.32, 0.6), Vector3(0.66, 0.3, 0.65), 0.04, cage)
-	# volant
+		_box(self, Vector3(0.48, 0.1, 0.04), red_lens, Vector3(0.55 * s, 0.02, 2.23))
+	_box(self, Vector3(1.96, 0.08, 0.12), chrome, Vector3(0, -0.27, 2.28))
+	_box(self, Vector3(1.7, 0.05, 0.12), paint, Vector3(0, 0.29, 2.12))
+	# rétroviseurs et échappements latéraux
+	for s in [-1.0, 1.0]:
+		_box(self, Vector3(0.12, 0.07, 0.1), chrome, Vector3(0.83 * s, 0.33, -0.38))
+		_rod(self, Vector3(0.95 * s, -0.38, -0.7), Vector3(0.95 * s, -0.38, 0.95), 0.055, chrome)
+
+	# habitacle (vu de la place du conducteur, à gauche)
+	_box(self, Vector3(1.6, 0.06, 0.3), dark, Vector3(0, 0.25, -0.3))
+	_box(self, Vector3(0.34, 0.05, 0.1), black, Vector3(-0.32, 0.3, -0.22))
+	for s in [-1.0, 1.0]:
+		_rod(self, Vector3(0.73 * s, 0.22, -0.45), Vector3(0.72 * s, 0.61, 0.05), 0.03, paint)
+		_rod(self, Vector3(0.73 * s, 0.22, 0.72), Vector3(0.72 * s, 0.61, 0.6), 0.04, paint)
+	_rod(self, Vector3(-0.72, 0.61, 0.05), Vector3(0.72, 0.61, 0.05), 0.03, paint)
+	_box(self, Vector3(1.4, 0.03, 0.56), metal, Vector3(0, 0.6, 0.33))
+	_box(self, Vector3(0.16, 0.05, 0.03), black, Vector3(0, 0.55, 0.07))
 	var tilt := Node3D.new()
-	tilt.position = Vector3(0, 0.7, -0.12)
-	tilt.rotation.x = -0.45
+	tilt.position = Vector3(-0.32, 0.21, 0.04)
+	tilt.rotation.x = -0.65
 	add_child(tilt)
 	steering_spin = Node3D.new()
 	tilt.add_child(steering_spin)
-	var ring := MeshInstance3D.new()
+	var ring_w := MeshInstance3D.new()
 	var tm := TorusMesh.new()
-	tm.inner_radius = 0.15
-	tm.outer_radius = 0.19
+	tm.inner_radius = 0.12
+	tm.outer_radius = 0.145
 	tm.rings = 18
 	tm.ring_segments = 6
-	ring.mesh = tm
-	ring.material_override = dark
-	ring.rotation.x = PI / 2.0
-	steering_spin.add_child(ring)
-	_box(steering_spin, Vector3(0.32, 0.03, 0.02), metal, Vector3.ZERO)
-	_box(steering_spin, Vector3(0.03, 0.16, 0.02), metal, Vector3(0, -0.08, 0))
+	ring_w.mesh = tm
+	ring_w.material_override = black
+	ring_w.rotation.x = PI / 2.0
+	steering_spin.add_child(ring_w)
+	_box(steering_spin, Vector3(0.3, 0.03, 0.02), metal, Vector3.ZERO)
+	_box(steering_spin, Vector3(0.03, 0.14, 0.02), metal, Vector3(0, -0.07, 0))
 
-	# moteur V8 à l'avant
+	# compresseur et écope chromés, qui sortent du capot
 	engine_node = Node3D.new()
 	add_child(engine_node)
 	var E := engine_node
-	_box(E, Vector3(0.62, 0.36, 0.95), metal, Vector3(0, 0.42, -1.05))
+	_box(E, Vector3(0.56, 0.1, 0.78), metal, Vector3(0, 0.27, -1.15))
+	_box(E, Vector3(0.44, 0.24, 0.64), chrome, Vector3(0, 0.43, -1.15))
+	for k in 5:
+		_box(E, Vector3(0.46, 0.25, 0.025), metal, Vector3(0, 0.43, -1.4 + k * 0.125))
+	_box(E, Vector3(0.12, 0.3, 0.05), black, Vector3(0.14, 0.4, -1.5))
+	var pulley := _cyl(E, 0.08, 0.08, 0.06, chrome, Vector3(0.14, 0.5, -1.53), 10)
+	pulley.rotation.x = PI / 2.0
+	_box(E, Vector3(0.5, 0.15, 0.56), chrome, Vector3(0, 0.63, -1.12))
+	_box(E, Vector3(0.42, 0.1, 0.03), black, Vector3(0, 0.63, -1.41))
 	for s in [-1.0, 1.0]:
-		var cvr := _box(E, Vector3(0.2, 0.12, 0.92), red_cover, Vector3(0.25 * s, 0.63, -1.05))
-		cvr.rotation.z = -0.38 * s
-	_box(E, Vector3(0.26, 0.1, 0.84), chrome, Vector3(0, 0.65, -1.05))
-	var fan := _cyl(E, 0.15, 0.15, 0.05, chrome, Vector3(0, 0.42, -1.56), 14)
-	fan.rotation.x = PI / 2.0
-	for sx in [-0.075, 0.075]:
-		for z in [-1.38, -1.16, -0.94, -0.72]:
-			_cyl(E, 0.06, 0.05, 0.2, chrome, Vector3(sx, 0.8, z), 10)
-			_cyl(E, 0.045, 0.045, 0.02, dark, Vector3(sx, 0.905, z), 10)
-	# échappements et flammes
+		_box(E, Vector3(0.015, 0.09, 0.03), metal, Vector3(0.1 * s, 0.63, -1.415))
+	# flammes : par l'écope (vers l'avant et le haut) et par les échappements latéraux
 	var flame_outer := StandardMaterial3D.new()
 	flame_outer.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	flame_outer.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
@@ -494,44 +564,52 @@ func _build_visual(color: Color) -> void:
 	flame_outer.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	var flame_inner := flame_outer.duplicate() as StandardMaterial3D
 	flame_inner.albedo_color = Color(1.0, 0.9, 0.55, 0.95)
-	for s in [-1.0, 1.0]:
-		for z in [-1.38, -1.16, -0.94, -0.72]:
-			var a := Vector3(0.31 * s, 0.45, z)
-			var b := Vector3(0.6 * s, 0.5, z)
-			var c := Vector3(0.72 * s, 0.78, z + 0.12)
-			_rod(E, a, b, 0.04, pipe)
-			_rod(E, b, c, 0.04, pipe)
-			var dir := (c - b).normalized()
-			var pivot := Node3D.new()
-			pivot.transform = Transform3D(Basis(Quaternion(Vector3.UP, dir)), c)
-			E.add_child(pivot)
-			_cyl(pivot, 0.048, 0.048, 0.03, dark, Vector3.ZERO, 8)
-			var fl := Node3D.new()
-			pivot.add_child(fl)
-			var o := _cyl(fl, 0.0, 0.06, 0.42, flame_outer, Vector3(0, 0.21, 0), 8)
-			var i := _cyl(fl, 0.0, 0.032, 0.26, flame_inner, Vector3(0, 0.13, 0), 8)
-			o.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			i.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			fl.visible = false
-			flames.append(fl)
+	var outlets := [
+		[E, Vector3(-0.12, 0.63, -1.43), Vector3(0, 0.55, -1), 1.0],
+		[E, Vector3(0.12, 0.63, -1.43), Vector3(0, 0.55, -1), 1.0],
+		[self, Vector3(-0.95, -0.38, 0.97), Vector3(-0.25, 0.05, 1), 0.8],
+		[self, Vector3(0.95, -0.38, 0.97), Vector3(0.25, 0.05, 1), 0.8],
+	]
+	for o in outlets:
+		var pivot := Node3D.new()
+		var dir: Vector3 = (o[2] as Vector3).normalized()
+		pivot.transform = Transform3D(Basis(Quaternion(Vector3.UP, dir)), o[1])
+		(o[0] as Node3D).add_child(pivot)
+		var fl := Node3D.new()
+		pivot.add_child(fl)
+		var sc: float = o[3]
+		var oc := _cyl(fl, 0.0, 0.08 * sc, 0.55 * sc, flame_outer, Vector3(0, 0.275 * sc, 0), 8)
+		var ic := _cyl(fl, 0.0, 0.045 * sc, 0.34 * sc, flame_inner, Vector3(0, 0.17 * sc, 0), 8)
+		oc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ic.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fl.visible = false
+		flames.append(fl)
 	flame_light = OmniLight3D.new()
 	flame_light.light_color = Color("ff7a2a")
 	flame_light.omni_range = 9.0
 	flame_light.light_energy = 0.0
-	flame_light.position = Vector3(0, 1.0, -1.0)
+	flame_light.position = Vector3(0, 0.9, -1.3)
 	add_child(flame_light)
 
-	# roues
-	var hub_mat := _mat(Color("c9ccd2"))
+	# roues : jantes chromées à 5 branches, pneus arrière plus larges
 	for k in 4:
 		var wn := Node3D.new()
-		var tire := _cyl(wn, RAD, RAD, 0.34, dark, Vector3.ZERO, 14)
+		var width := 0.3 if wheel_front[k] else 0.4
+		var tire := _cyl(wn, RAD, RAD, width, dark, Vector3.ZERO, 14)
 		tire.rotation.z = PI / 2.0
-		var hub := _cyl(wn, 0.16, 0.16, 0.36, hub_mat, Vector3.ZERO, 8)
-		hub.rotation.z = PI / 2.0
-		_box(wn, Vector3(0.37, 0.1, 0.5), hub_mat, Vector3.ZERO)
+		var side := -1.0 if wheel_loc[k].x < 0.0 else 1.0
+		var rim := _cyl(wn, 0.22, 0.22, 0.04, chrome, Vector3(side * width * 0.5, 0, 0), 12)
+		rim.rotation.z = PI / 2.0
+		for sp in 5:
+			var b := _box(wn, Vector3(0.03, 0.2, 0.05), metal, Vector3(side * (width * 0.5 + 0.025), 0, 0))
+			b.rotation.x = TAU * sp / 5.0
+			b.position += Vector3(0, cos(TAU * sp / 5.0), sin(TAU * sp / 5.0)) * 0.1
 		add_child(wn)
 		wheel_nodes.append(wn)
+	for mi in find_children("*", "MeshInstance3D", true, false):
+		var m := mi as MeshInstance3D
+		if m.material_override != flame_outer and m.material_override != flame_inner:
+			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 
 
 func update_visual(dt: float) -> void:

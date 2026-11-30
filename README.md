@@ -67,6 +67,12 @@ Pour ajouter un circuit, il suffit d'ajouter une fonction dans `scripts/track_de
 - Police pixel : [Silkscreen](https://github.com/googlefonts/silkscreen), sous licence SIL OFL (voir `fonts/OFL.txt`).
 - La palette, le thème et les briques d'interface sont dans `scripts/ui_kit.gd`.
 
+## Voiture et tableau de bord
+
+- Muscle car des années 70 (style générique, aucun modèle réel) : long capot, ligne fastback, chromes, phares ronds, jantes à 5 branches, gros compresseur avec écope sur le capot, échappements latéraux. En turbo, les flammes sortent de l'écope et des échappements.
+- Vue cockpit depuis la place du conducteur (à gauche) : montant de pare-brise, tableau de bord, volant, compresseur droit devant.
+- Tableau de bord de course sans cadres : textes détourés, vitesse en gros chiffres, jauges segmentées (le châssis passe du vert au rouge en se vidant).
+
 ## Menus
 
 - **Menu principal** : 1. Carrière, 2. Course rapide, 3. Quitter.
