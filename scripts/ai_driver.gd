@@ -1,37 +1,61 @@
 class_name AIDriver
 extends RefCounted
-## Pilote de l'adversaire : suit un profil de vitesse précalculé (courbure, crêtes, bosses, sauts),
-## vise un point devant lui (poursuite pure) et se décale pour dépasser.
+## Pilote géré par l'ordinateur : suit un profil de vitesse précalculé (courbure, crêtes, bosses,
+## sauts), vise un point devant lui (poursuite pure) et se décale pour dépasser.
+## Son caractère (prudent, casse-cou…) se règle avec les paramètres ci-dessous.
 
 const WHEELBASE := 2.55
 
 var skill := 0.92          # fraction du profil de vitesse visée
-var lane := 0.0            # décalage latéral visé (m)
-var lane_target := 0.0
+var bump_factor := 1.0     # > 1 : passe les bosses plus vite que la vitesse sûre (risque de casse)
+var boost_reserve := 25.0  # n'utilise le turbo qu'au-dessus de cette réserve
+var wobble := 0.0          # amplitude (m) d'une trajectoire moins propre
+var lane := 0.0            # décalage latéral courant (m)
+var t := 0.0
+var phase := 0.0
 
 
-func update(car: Car, opponent: Car, dt: float) -> void:
-	var t := car.track
+static func from_profile(p: Dictionary) -> AIDriver:
+	var a := AIDriver.new()
+	a.skill = p.get("skill", 0.92)
+	a.bump_factor = p.get("bump", 1.0)
+	a.boost_reserve = p.get("boost", 25.0)
+	a.wobble = p.get("wobble", 0.0)
+	a.phase = randf() * TAU
+	return a
+
+
+## others : les autres voitures en piste.
+func update(car: Car, others: Array, dt: float) -> void:
+	var tr := car.track
 	var i := car.hint
 	var v := car.vF
+	t += dt
 
-	# vitesse cible : petit regard vers l'avant pour anticiper
-	var look := int(clampf(absf(v) * 0.35 / t.ds, 1.0, 40.0))
-	var target_v := minf(t.vmax[(i + 2) % t.N], t.vmax[(i + look) % t.N]) * skill
+	# vitesse cible avec un petit regard vers l'avant
+	var look := int(clampf(absf(v) * 0.35 / tr.ds, 1.0, 40.0))
+	var j0 := (i + 2) % tr.N
+	var j1 := (i + look) % tr.N
+	var target_v := minf(_target(tr, j0), _target(tr, j1)) * skill
 
-	# dépassement : si l'adversaire est juste devant dans la même trajectoire, on change de côté
-	lane_target = 0.0
-	if opponent != null and not opponent.fallen:
-		var gap_ahead := opponent.total_progress() - car.total_progress()
-		if gap_ahead > -4 and gap_ahead < 40 and absf(opponent.track_u - car.track_u) < 2.4:
-			var side := -1.0 if opponent.track_u > 0.0 else 1.0
-			lane_target = side * (t.half - 1.7)
-	lane = move_toward(lane, lane_target, 1.6 * dt)
+	# dépassement : la voiture la plus proche devant, si elle est sur notre trajectoire
+	var lane_target := sin(t * 0.37 + phase) * wobble
+	var best_gap := 1_000_000
+	for o in others:
+		var other := o as Car
+		if other == car or other.fallen or other.finished:
+			continue
+		var gap_ahead := other.total_progress() - car.total_progress()
+		if gap_ahead > -4 and gap_ahead < 40 and gap_ahead < best_gap and absf(other.track_u - car.track_u) < 2.4:
+			best_gap = gap_ahead
+			var side := -1.0 if other.track_u > 0.0 else 1.0
+			lane_target = side * (tr.half - 1.7)
+	lane = move_toward(lane, clampf(lane_target, -(tr.half - 1.5), tr.half - 1.5), 1.6 * dt)
 
 	# poursuite pure vers un point devant sur la trajectoire
 	var ld := 6.0 + absf(v) * 0.45
-	var j := (i + int(ld / t.ds)) % t.N
-	var tgt := Vector2(t.px[j] + t.rx[j] * lane, t.pz[j] + t.rz[j] * lane)
+	var j := (i + int(ld / tr.ds)) % tr.N
+	var tgt := Vector2(tr.px[j] + tr.rx[j] * lane, tr.pz[j] + tr.rz[j] * lane)
 	var fw := car.q * Vector3(0, 0, -1)
 	var rt := car.q * Vector3(1, 0, 0)
 	var d := tgt - Vector2(car.pos.x, car.pos.z)
@@ -55,4 +79,10 @@ func update(car: Car, opponent: Car, dt: float) -> void:
 	else:
 		car.in_throttle = 0.35
 		car.in_brake = 0.0
-	car.in_boost = v < target_v - 8.0 and car.boost > 25.0 and absf(alpha) < 0.12 and car.grounded >= 3
+	car.in_boost = v < target_v - 8.0 and car.boost > boost_reserve and absf(alpha) < 0.12 and car.grounded >= 3
+
+
+func _target(tr: Track, k: int) -> float:
+	if tr.bumpzone[k] == 1:
+		return tr.vmax[k] * bump_factor
+	return tr.vmax[k]

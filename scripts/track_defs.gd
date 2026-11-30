@@ -9,7 +9,7 @@ extends RefCounted
 
 
 static func all() -> Array:
-	return [tremplin(), grand_huit(), montagnes()]
+	return [tremplin(), grand_huit(), montagnes(), belvedere()]
 
 
 static func tremplin() -> Dictionary:
@@ -71,5 +71,23 @@ static func montagnes() -> Dictionary:
 			"sky_top": Color("3b2f6b"), "sky_hor": Color("f08a5d"), "fog": Color("c98a7a"),
 			"ground_a": Color("6a7a4a"), "ground_b": Color("5c6b40"), "sun": Color("ffc9a0"),
 			"sun_dir": Vector3(0.8, 0.45, 0.2), "rock": Color("6e5a66"),
+		},
+	}
+
+
+static func belvedere() -> Dictionary:
+	return {
+		"name": "Le Belvédère",
+		"desc": "Le circuit des débutants : piste large, pentes douces, un petit saut et quelques bosses sages.",
+		"half": 5.5,
+		"ctrl": [Vector2(0, -150), Vector2(0, 80), Vector2(60, 170), Vector2(170, 170), Vector2(230, 90), Vector2(200, 0),
+			Vector2(140, -30), Vector2(150, -120), Vector2(100, -190), Vector2(30, -210)],
+		"keys": [[0.0, 7.0], [0.1, 7.0], [0.16, 9.5], [0.168, 8.5], [0.25, 8.0], [0.35, 12.0], [0.5, 12.0], [0.6, 8.0], [1.0, 7.0]],
+		"bumps": [[0.68, 0.76, 3, 1.0]],
+		"gaps": [[0.16, 0.168]],
+		"env": {
+			"sky_top": Color("4f86c6"), "sky_hor": Color("e8dcc0"), "fog": Color("dcd3bd"),
+			"ground_a": Color("7c9a4e"), "ground_b": Color("6d8945"), "sun": Color("fff6e6"),
+			"sun_dir": Vector3(-0.3, 1.0, -0.6), "rock": Color("a09684"),
 		},
 	}
